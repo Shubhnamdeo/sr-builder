@@ -40,6 +40,15 @@ app.use(
 
 app.use(express.json({ limit: '10mb' }));
 
+// Root info endpoint
+app.get('/', (req, res) => {
+  res.json({
+    service: 'SR Builder Backend API',
+    status: 'ok',
+    health: '/api/health',
+  });
+});
+
 // Health Check Endpoint
 app.get('/api/health', (req, res) => {
   const dbState = mongoose.connection.readyState;
