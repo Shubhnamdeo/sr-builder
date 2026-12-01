@@ -119,6 +119,34 @@ export const api = {
         body: JSON.stringify({ resumeText, currentCode }),
         ...options,
       }),
+
+    getRules: (params = {}) => {
+      const query = new URLSearchParams(params).toString();
+      return request(`/ai/rules${query ? '?' + query : ''}`);
+    },
+
+    learnFromCritique: (userFeedback, previousCode, correctedCode) =>
+      request('/ai/learn', {
+        method: 'POST',
+        body: JSON.stringify({ userFeedback, previousCode, correctedCode }),
+      }),
+
+    updateRule: (id, updates) =>
+      request(`/ai/rules/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify(updates),
+      }),
+
+    deleteRule: (id) =>
+      request(`/ai/rules/${id}`, {
+        method: 'DELETE',
+      }),
+
+    createManualRule: (ruleData) =>
+      request('/ai/rules/manual', {
+        method: 'POST',
+        body: JSON.stringify(ruleData),
+      }),
   },
 
   // Admin Endpoints

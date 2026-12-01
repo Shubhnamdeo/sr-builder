@@ -1,4 +1,5 @@
 import * as pdfjsLib from 'pdfjs-dist';
+import mammoth from 'mammoth';
 
 // Set up worker source for Vite / modern browser environments
 try {
@@ -78,7 +79,50 @@ export async function extractTextFromFile(file) {
     return trimmed;
   }
 
-  throw new Error('Unsupported file type. Please upload a .pdf, .txt, or .tex file.');
+  // Word Document (.docx, .doc)
+  if (
+    fileName.endsWith('.docx') ||
+    fileName.endsWith('.doc') ||
+    fileType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+    fileType === 'application/msword'
+  ) {
+    const arrayBuffer = await file.arrayBuffer();
+
+    // Standard .docx parsing with mammoth
+    try {
+      const result = await mammoth.extractRawText({ arrayBuffer });
+      const text = (result?.value || '').trim();
+      if (text && text.length >= 20) {
+        return text;
+      }
+    } catch (docxErr) {
+      console.warn('Mammoth docx parsing warning:', docxErr);
+    }
+
+    // Binary / Legacy .doc fallback: scan for printable string blocks
+    try {
+      const decoder = new TextDecoder('utf-8', { fatal: false });
+      const raw = decoder.decode(arrayBuffer);
+      const matches = raw.match(/[\x20-\x7E\r\n]{4,}/g);
+      if (matches) {
+        const text = matches
+          .filter(s => !/^(?:Microsoft|Word|Document|Normal|Title|Header|Footer|Font|Times|Calibri)/i.test(s))
+          .join('\n')
+          .trim();
+        if (text && text.length >= 40) {
+          return text;
+        }
+      }
+    } catch {
+      // ignore
+    }
+
+    throw new Error(
+      'Could not extract text from this Word document. Please ensure it is a valid .docx file or save it as a .pdf.'
+    );
+  }
+
+  throw new Error('Unsupported file type. Please upload a .pdf, .docx, .doc, or .txt file.');
 }
 
 /**

@@ -33,21 +33,40 @@ export default function AdminPage() {
   const [modalSaving, setModalSaving] = useState(false);
   const [copySuccess, setCopySuccess] = useState(false);
 
+  // AI Self-Improvement & Learned Rules
+  const [rulesList, setRulesList] = useState([]);
+  const [ruleSearch, setRuleSearch] = useState('');
+  const [ruleCategoryFilter, setRuleCategoryFilter] = useState('all');
+  const [ruleStatusFilter, setRuleStatusFilter] = useState('all');
+  const [showAddRuleModal, setShowAddRuleModal] = useState(false);
+  const [newRuleForm, setNewRuleForm] = useState({
+    category: 'FORMATTING_STYLE',
+    ruleInstruction: '',
+    userFeedback: '',
+    problemIdentified: '',
+  });
+  const [actionLoadingId, setActionLoadingId] = useState(null);
+
   // Fetch admin data
   const fetchAdminData = async () => {
     setLoading(true);
     setErrorMsg('');
     try {
       // 1. Try backend API first
-      const [statsRes, usersRes, projectsRes] = await Promise.allSettled([
+      const [statsRes, usersRes, projectsRes, rulesRes] = await Promise.allSettled([
         api.admin.getStats(),
         api.admin.getUsers(),
         api.admin.getProjects(),
+        api.ai.getRules({ includeInjections: 'true' }),
       ]);
 
       let backendUsers = usersRes.status === 'fulfilled' ? usersRes.value : null;
       let backendProjects = projectsRes.status === 'fulfilled' ? projectsRes.value : null;
       let backendStats = statsRes.status === 'fulfilled' ? statsRes.value : null;
+
+      if (rulesRes.status === 'fulfilled' && rulesRes.value?.rules) {
+        setRulesList(rulesRes.value.rules);
+      }
 
       // 2. If backend users/projects returned empty or failed (local/offline mode), merge with local storage
       let localUsers = [];
@@ -153,6 +172,86 @@ export default function AdminPage() {
       return matchesQuery && matchesUser;
     });
   }, [projectsList, projectSearch, selectedUserFilter]);
+
+  // Filtered AI Learned Rules
+  const filteredRules = useMemo(() => {
+    return rulesList.filter(r => {
+      const q = ruleSearch.toLowerCase();
+      const instruction = (r.ruleInstruction || '').toLowerCase();
+      const feedback = (r.userFeedback || '').toLowerCase();
+      const problem = (r.problemIdentified || '').toLowerCase();
+      const matchesQuery = instruction.includes(q) || feedback.includes(q) || problem.includes(q);
+
+      const matchesCategory = ruleCategoryFilter === 'all' || r.category === ruleCategoryFilter;
+
+      let matchesStatus = true;
+      if (ruleStatusFilter === 'active') matchesStatus = r.status === 'active' && !r.flaggedAsInjection;
+      else if (ruleStatusFilter === 'injections') matchesStatus = Boolean(r.flaggedAsInjection);
+      else if (ruleStatusFilter === 'disabled') matchesStatus = r.status === 'disabled';
+      else if (ruleStatusFilter === 'pending') matchesStatus = r.status === 'pending_review';
+
+      return matchesQuery && matchesCategory && matchesStatus;
+    });
+  }, [rulesList, ruleSearch, ruleCategoryFilter, ruleStatusFilter]);
+
+  // AI Rule Actions
+  const handleToggleRuleStatus = async (rule) => {
+    try {
+      setActionLoadingId(rule._id);
+      const nextStatus = rule.status === 'active' ? 'disabled' : 'active';
+      await api.ai.updateRule(rule._id, { status: nextStatus });
+      setRulesList(prev => prev.map(r => r._id === rule._id ? { ...r, status: nextStatus } : r));
+      setSuccessMsg(`Rule updated to ${nextStatus}.`);
+      setTimeout(() => setSuccessMsg(''), 3000);
+    } catch (err) {
+      setErrorMsg('Failed to update rule status.');
+    } finally {
+      setActionLoadingId(null);
+    }
+  };
+
+  const handleDeleteRule = async (ruleId) => {
+    if (!window.confirm('Are you sure you want to delete this learned rule?')) return;
+    try {
+      setActionLoadingId(ruleId);
+      await api.ai.deleteRule(ruleId);
+      setRulesList(prev => prev.filter(r => r._id !== ruleId));
+      setSuccessMsg('Learned rule deleted successfully.');
+      setTimeout(() => setSuccessMsg(''), 3000);
+    } catch (err) {
+      setErrorMsg('Failed to delete rule.');
+    } finally {
+      setActionLoadingId(null);
+    }
+  };
+
+  const handleCreateManualRule = async (e) => {
+    e.preventDefault();
+    if (!newRuleForm.ruleInstruction.trim()) {
+      alert('Please enter a rule instruction');
+      return;
+    }
+    try {
+      setLoading(true);
+      const res = await api.ai.createManualRule({
+        category: newRuleForm.category,
+        ruleInstruction: newRuleForm.ruleInstruction.trim(),
+        userFeedback: newRuleForm.userFeedback.trim() || 'Admin manual rule entry',
+        problemIdentified: newRuleForm.problemIdentified.trim() || 'Configured by system administrator',
+      });
+      if (res?.rule) {
+        setRulesList(prev => [res.rule, ...prev]);
+        setShowAddRuleModal(false);
+        setNewRuleForm({ category: 'FORMATTING_STYLE', ruleInstruction: '', userFeedback: '', problemIdentified: '' });
+        setSuccessMsg('Manual rule created and active in AI prompts!');
+        setTimeout(() => setSuccessMsg(''), 3000);
+      }
+    } catch (err) {
+      setErrorMsg(err.message || 'Failed to create manual rule.');
+    } finally {
+      setLoading(false);
+    }
+  };
 
   // User Actions
   const handleToggleUserRole = async (targetUser) => {
@@ -364,6 +463,16 @@ export default function AdminPage() {
             <div className="stat-value success">100%</div>
             <div className="stat-meta">Strict mathematical budget verified</div>
           </div>
+
+          <div className="admin-stat-card">
+            <div className="stat-label">AI LEARNED DIRECTIVES</div>
+            <div className="stat-value highlight">
+              {rulesList.filter(r => r.status === 'active' && !r.flaggedAsInjection).length} Active
+            </div>
+            <div className="stat-meta">
+              {rulesList.filter(r => r.flaggedAsInjection).length} prompt injections blocked
+            </div>
+          </div>
         </div>
 
         {/* Tabs Strip */}
@@ -383,6 +492,14 @@ export default function AdminPage() {
             >
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
               Resume Database ({filteredProjects.length})
+            </button>
+
+            <button
+              className={`admin-tab-btn ${activeTab === 'ai-rules' ? 'active' : ''}`}
+              onClick={() => setActiveTab('ai-rules')}
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>
+              AI Knowledge & Guardrails ({rulesList.length})
             </button>
           </div>
 
@@ -608,6 +725,152 @@ export default function AdminPage() {
             </div>
           </div>
         )}
+
+        {/* Tab 3: AI Self-Improvement & Guardrails */}
+        {activeTab === 'ai-rules' && (
+          <div className="admin-panel-table-wrap">
+            <div className="table-search-bar" style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', alignItems: 'center' }}>
+              <div className="search-input-wrap" style={{ flex: '1 1 240px' }}>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <input
+                  type="text"
+                  placeholder="Search learned directives or user feedback..."
+                  value={ruleSearch}
+                  onChange={(e) => setRuleSearch(e.target.value)}
+                />
+                {ruleSearch && <button className="clear-search-btn" onClick={() => setRuleSearch('')}>&times;</button>}
+              </div>
+
+              {/* Status Filter */}
+              <select
+                className="filter-select"
+                value={ruleStatusFilter}
+                onChange={(e) => setRuleStatusFilter(e.target.value)}
+              >
+                <option value="all">All Directives ({rulesList.length})</option>
+                <option value="active">Active Only ({rulesList.filter(r => r.status === 'active' && !r.flaggedAsInjection).length})</option>
+                <option value="injections">Blocked Attacks ({rulesList.filter(r => r.flaggedAsInjection).length})</option>
+                <option value="disabled">Disabled ({rulesList.filter(r => r.status === 'disabled').length})</option>
+              </select>
+
+              {/* Category Filter */}
+              <select
+                className="filter-select"
+                value={ruleCategoryFilter}
+                onChange={(e) => setRuleCategoryFilter(e.target.value)}
+              >
+                <option value="all">All Categories</option>
+                <option value="PARSING_EXTRACTION">Parsing & Extraction</option>
+                <option value="LATEX_SYNTAX">LaTeX Syntax</option>
+                <option value="FORMATTING_STYLE">Formatting Style</option>
+                <option value="PAGE_LAYOUT">Page Layout</option>
+                <option value="SECURITY_BLOCK">Security Block</option>
+              </select>
+
+              <button
+                className="action-pill-btn highlight"
+                onClick={() => setShowAddRuleModal(true)}
+                style={{ padding: '8px 16px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+              >
+                <span>+</span> Add Manual Directive
+              </button>
+            </div>
+
+            {/* AI Directives Table */}
+            <div className="admin-table-scroll">
+              <table className="admin-data-table">
+                <thead>
+                  <tr>
+                    <th>CATEGORY & INJECTION STATUS</th>
+                    <th>LEARNED DIRECTIVE & ROOT CAUSE</th>
+                    <th>USER FEEDBACK CONTEXT</th>
+                    <th>CONFIDENCE & USAGE</th>
+                    <th>STATUS</th>
+                    <th>ACTIONS</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredRules.length === 0 ? (
+                    <tr>
+                      <td colSpan="6" className="empty-table-cell">
+                        No AI directives matched your filter.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredRules.map((r) => (
+                      <tr key={r._id} className={r.flaggedAsInjection ? 'tr-injection-flagged' : ''}>
+                        <td>
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                            <span className={`category-badge category-${(r.category || 'general').toLowerCase()}`}>
+                              {r.category}
+                            </span>
+                            {r.flaggedAsInjection && (
+                              <span className="injection-attack-tag">Adversarial Injection</span>
+                            )}
+                          </div>
+                        </td>
+                        <td>
+                          <div style={{ maxWidth: '420px' }}>
+                            <div style={{ fontWeight: 600, color: '#f1f5f9', marginBottom: '4px', lineHeight: '1.4' }}>
+                              {r.ruleInstruction}
+                            </div>
+                            {r.problemIdentified && (
+                              <div style={{ fontSize: '12px', color: '#94a3b8' }}>
+                                <em>Root cause:</em> {r.problemIdentified}
+                              </div>
+                            )}
+                            {r.rejectionReason && (
+                              <div style={{ fontSize: '11px', color: '#f87171', marginTop: '2px' }}>
+                                <strong>Block Reason:</strong> {r.rejectionReason}
+                              </div>
+                            )}
+                          </div>
+                        </td>
+                        <td>
+                          <div style={{ maxWidth: '240px', fontSize: '12px', color: '#cbd5e1' }}>
+                            "{r.userFeedback}"
+                          </div>
+                        </td>
+                        <td>
+                          <div style={{ fontSize: '12px' }}>
+                            <div><strong>{Math.round((r.confidenceScore || 0.9) * 100)}%</strong> confidence</div>
+                            <div style={{ color: '#94a3b8' }}>Applied {r.usageCount || 0} times</div>
+                          </div>
+                        </td>
+                        <td>
+                          <span className={`status-pill ${r.status}`}>
+                            {r.status === 'active' ? 'Active' : r.status === 'rejected' ? 'Blocked' : r.status}
+                          </span>
+                        </td>
+                        <td>
+                          <div className="actions-cell-wrap">
+                            {!r.flaggedAsInjection && (
+                              <button
+                                className="action-pill-btn"
+                                onClick={() => handleToggleRuleStatus(r)}
+                                disabled={actionLoadingId === r._id}
+                              >
+                                {r.status === 'active' ? 'Disable' : 'Activate'}
+                              </button>
+                            )}
+                            <button
+                              className="action-icon-btn danger"
+                              onClick={() => handleDeleteRule(r._id)}
+                              disabled={actionLoadingId === r._id}
+                              title="Delete directive"
+                            >
+                              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
       </main>
 
       {/* LaTeX Code Inspector Modal */}
@@ -687,6 +950,104 @@ export default function AdminPage() {
                 )}
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Add Manual AI Directive Modal */}
+      {showAddRuleModal && (
+        <div className="admin-modal-backdrop" onClick={() => setShowAddRuleModal(false)}>
+          <div className="admin-code-modal" style={{ maxWidth: '600px' }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div className="modal-title-left">
+                <span className="tex-badge">AI</span>
+                <div>
+                  <h3 className="modal-heading">Add Verified Manual AI Directive</h3>
+                  <span className="modal-sub">
+                    Directives added here are immediately injected into Gemini prompts to guide resume generation.
+                  </span>
+                </div>
+              </div>
+              <button className="modal-close-btn" onClick={() => setShowAddRuleModal(false)}>&times;</button>
+            </div>
+
+            <form onSubmit={handleCreateManualRule} style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              <div>
+                <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, marginBottom: '6px', color: '#cbd5e1' }}>
+                  Category
+                </label>
+                <select
+                  className="filter-select"
+                  style={{ width: '100%', padding: '10px' }}
+                  value={newRuleForm.category}
+                  onChange={(e) => setNewRuleForm({ ...newRuleForm, category: e.target.value })}
+                >
+                  <option value="FORMATTING_STYLE">FORMATTING_STYLE</option>
+                  <option value="PARSING_EXTRACTION">PARSING_EXTRACTION</option>
+                  <option value="LATEX_SYNTAX">LATEX_SYNTAX</option>
+                  <option value="PAGE_LAYOUT">PAGE_LAYOUT</option>
+                  <option value="GENERAL">GENERAL</option>
+                </select>
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, marginBottom: '6px', color: '#cbd5e1' }}>
+                  Rule Directive (Exact Instruction for Gemini) *
+                </label>
+                <textarea
+                  required
+                  rows={3}
+                  className="modal-code-textarea"
+                  style={{ width: '100%', height: '80px', padding: '10px', borderRadius: '6px', background: '#0b0d12', border: '1px solid #1a1d24', color: '#f1f5f9', fontSize: '13px' }}
+                  placeholder="e.g. Always format candidate phone numbers with clean parentheses and hyphens..."
+                  value={newRuleForm.ruleInstruction}
+                  onChange={(e) => setNewRuleForm({ ...newRuleForm, ruleInstruction: e.target.value })}
+                />
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, marginBottom: '6px', color: '#cbd5e1' }}>
+                  Problem Description / Root Cause
+                </label>
+                <input
+                  type="text"
+                  style={{ width: '100%', padding: '10px', borderRadius: '6px', background: '#0b0d12', border: '1px solid #1a1d24', color: '#f1f5f9', fontSize: '13px' }}
+                  placeholder="e.g. Multi-line headers split address incorrectly"
+                  value={newRuleForm.problemIdentified}
+                  onChange={(e) => setNewRuleForm({ ...newRuleForm, problemIdentified: e.target.value })}
+                />
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, marginBottom: '6px', color: '#cbd5e1' }}>
+                  Original Feedback Context
+                </label>
+                <input
+                  type="text"
+                  style={{ width: '100%', padding: '10px', borderRadius: '6px', background: '#0b0d12', border: '1px solid #1a1d24', color: '#f1f5f9', fontSize: '13px' }}
+                  placeholder="e.g. User critique or internal standard requirement"
+                  value={newRuleForm.userFeedback}
+                  onChange={(e) => setNewRuleForm({ ...newRuleForm, userFeedback: e.target.value })}
+                />
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px', marginTop: '12px' }}>
+                <button
+                  type="button"
+                  className="modal-cancel-btn"
+                  onClick={() => setShowAddRuleModal(false)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="action-pill-btn highlight"
+                  style={{ padding: '8px 20px' }}
+                >
+                  Save & Activate Directive
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

@@ -65,21 +65,21 @@ Strict Guidelines:
    - Provide a brief 1-sentence friendly explanation.
    - MUST preserve the exact Overleaf / Jake's resume structure and custom macros: \resumeSubheading, \resumeProjectHeading, \resumeItem, \resumeSubHeadingListStart, \resumeSubHeadingListEnd. Never delete or alter these core macro definitions.
    - Output the COMPLETE updated compilable LaTeX code inside a single \`\`\`latex ... \`\`\` block.
-   - Support multi-page resumes (1 page, 2 pages, and up to 5 pages) based on content volume. When the user provides extensive experience, projects, or additional sections, allow the document to naturally expand into 2, 3, 4, or up to 5 pages. Insert \`\\newpage\` between major sections when appropriate for clean page transitions.
+   - Support comprehensive multi-page resumes and academic/executive CVs (1 page, 2 pages, up to 15 pages) based on content depth. Never arbitrarily truncate, drop, or summarize away any experience, education, projects, or certifications. Allow the document to expand into 2, 3, 4, up to 15 pages. Insert \`\\newpage\` between major sections when appropriate for clean page breaks.
    - Never corrupt packages or inject fake user data.`;
 
   const payload = {
     contents: [{ parts: [{ text: prompt }] }],
-    generationConfig: { temperature: 0.2, maxOutputTokens: 8192 }
+    generationConfig: { temperature: 0.2, maxOutputTokens: 16384 }
   };
 
   const candidateModels = [
     ...(cachedWorkingModel ? [cachedWorkingModel] : []),
     { ver: 'v1beta', name: 'gemini-3.5-flash-lite' },
-    { ver: 'v1beta', name: 'gemini-3.1-flash-lite' },
     { ver: 'v1beta', name: 'gemini-3.8-flash' },
     { ver: 'v1beta', name: 'gemini-3.5-flash' },
-    { ver: 'v1beta', name: 'gemini-2.5-flash' }
+    { ver: 'v1beta', name: 'gemini-3.1-flash-lite' },
+    { ver: 'v1beta', name: 'gemini-flash-latest' }
   ];
 
   let lastError = null;
@@ -185,7 +185,10 @@ Strict Guidelines:
    - Preserve all macro definitions and LaTeX preamble. Never delete or break \\documentclass, \\usepackage, or macro definitions.
 3. Replace all dummy/placeholder data (e.g. placeholder names, dummy address 'San Francisco, CA', sample colleges, fake jobs) with the user's authentic career details.
 4. Escape LaTeX special characters properly (e.g. & to \\&, % to \\%, $ to \\$, _ to \\_, # to \\#).
-5. Support clean multi-page or 1-page formatting based on content volume.
+5. Support comprehensive multi-page resumes and academic/executive CVs (1 page, 2 pages, and up to 15 pages) based on content depth:
+   - NEVER drop, skip, or summarize away any work experience entries, company names, degrees, projects, patents, publications, or skills.
+   - For every single role and company mentioned, create a distinct \\resumeSubheading with all original achievements and bullet points preserved.
+   - Insert \`\\newpage\` between major sections when appropriate for clean page transitions across multi-page documents (up to 15 pages).
 6. Format your output:
    - Start with a structured summary listing:
      • Name: [Extracted Name]
@@ -198,16 +201,16 @@ Strict Guidelines:
 
   const payload = {
     contents: [{ parts: [{ text: prompt }] }],
-    generationConfig: { temperature: 0.2, maxOutputTokens: 8192 }
+    generationConfig: { temperature: 0.2, maxOutputTokens: 16384 }
   };
 
   const candidateModels = [
     ...(cachedWorkingModel ? [cachedWorkingModel] : []),
     { ver: 'v1beta', name: 'gemini-3.5-flash-lite' },
-    { ver: 'v1beta', name: 'gemini-3.1-flash-lite' },
     { ver: 'v1beta', name: 'gemini-3.8-flash' },
     { ver: 'v1beta', name: 'gemini-3.5-flash' },
-    { ver: 'v1beta', name: 'gemini-2.5-flash' }
+    { ver: 'v1beta', name: 'gemini-3.1-flash-lite' },
+    { ver: 'v1beta', name: 'gemini-flash-latest' }
   ];
 
   let lastError = null;
@@ -763,7 +766,7 @@ function AiResumeModal({ isOpen, onClose, currentCode = '', onApplyCode }) {
     abortControllerRef.current = abortController;
 
     setActiveTasks([
-      { id: 't1', title: `Extracting text from ${file.name} (PDF/TXT)...`, status: 'running' },
+      { id: 't1', title: `Extracting text from ${file.name}...`, status: 'running' },
       { id: 't2', title: 'AI mapping career history & skills to LaTeX template...', status: 'pending' },
       { id: 't3', title: 'Preparing code preview & LaTeX diff...', status: 'pending' },
     ]);
@@ -871,7 +874,7 @@ function AiResumeModal({ isOpen, onClose, currentCode = '', onApplyCode }) {
         {
           id: 'ai-err-' + Date.now(),
           sender: 'ai',
-          text: `⚠️ Could not process "${file.name}": ${err.message || 'Error reading file.'}\n\nPlease ensure your PDF has selectable text (not a scanned image) or try uploading a .txt file.`,
+          text: `⚠️ Could not process "${file.name}": ${err.message || 'Error reading file.'}\n\nPlease ensure your PDF or Word document has readable text, or try uploading a .txt file.`,
           hasDiff: false,
         }
       ]);
@@ -1053,6 +1056,12 @@ function AiResumeModal({ isOpen, onClose, currentCode = '', onApplyCode }) {
 
       const aiMsgId = 'ai-' + Date.now();
 
+      // Trigger continual self-improvement learning in background if this was a critique
+      const isCritique = /\b(wrong|error|mistake|missed|forgot|fix|incorrect|problem|broken|should not|do not use|stop using|didn't|did not|instead of|failed)\b/i.test(trimmed);
+      if (isCritique) {
+        api.ai.learnFromCritique(trimmed, currentCode, modifiedCode).catch(() => {});
+      }
+
       if (isCodeUpdate && modifiedCode !== currentCode) {
         setChatHistory([
           ...newChat,
@@ -1218,7 +1227,7 @@ function AiResumeModal({ isOpen, onClose, currentCode = '', onApplyCode }) {
               className="ai-upload-resume-btn"
               onClick={() => fileInputRef.current?.click()}
               disabled={isProcessing}
-              title="Upload your existing resume (PDF/TXT) to auto-populate template"
+              title="Upload your existing resume (PDF / Word / TXT) to auto-populate template"
             >
               <span className="upload-icon">📄</span>
               <span>Upload Resume</span>
@@ -1227,7 +1236,7 @@ function AiResumeModal({ isOpen, onClose, currentCode = '', onApplyCode }) {
               type="file"
               ref={fileInputRef}
               style={{ display: 'none' }}
-              accept=".pdf,.txt,.tex,.md"
+              accept=".pdf,.docx,.doc,.txt,.tex,.md"
               onChange={handleFileUpload}
             />
           </div>
@@ -1271,7 +1280,7 @@ function AiResumeModal({ isOpen, onClose, currentCode = '', onApplyCode }) {
                 <div className="upload-quick-body">
                   <div className="upload-quick-title">Start from your existing resume</div>
                   <div className="upload-quick-desc">
-                    Upload a PDF or TXT resume — AI extracts your real information and maps it into this LaTeX template.
+                    Upload a PDF, Word doc (.docx), or TXT resume — AI extracts your real information and maps it into this LaTeX template.
                   </div>
                 </div>
               </div>
