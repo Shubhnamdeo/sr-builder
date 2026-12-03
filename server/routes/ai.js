@@ -3,6 +3,8 @@ dns.setServers(['8.8.8.8', '1.1.1.1']);
 
 import express from 'express';
 import { DEFAULT_RESUME_LATEX } from '../templates/defaultResume.js';
+import { authMiddleware } from '../middleware/auth.js';
+import { adminMiddleware } from '../middleware/admin.js';
 import {
   getRules,
   getRulesPromptBlock,
@@ -194,7 +196,14 @@ RESPOND ONLY WITH A VALID JSON OBJECT (no markdown, no backticks):
 // Conversational AI Resume Assistant Endpoint
 router.post('/chat', async (req, res) => {
   try {
-    const { messages = [], currentCode = '', userInstruction = '' } = req.body;
+    const {
+      messages = [],
+      currentCode = '',
+      userInstruction = '',
+      layoutMetrics = null,
+      recentChanges = null,
+      sharedResumeText = null,
+    } = req.body;
     const apiKey = getGeminiApiKey();
 
     if (!apiKey) {
@@ -214,12 +223,33 @@ router.post('/chat', async (req, res) => {
       ? currentCode 
       : DEFAULT_RESUME_LATEX;
 
+    // Build live layout & edit telemetry context so AI understands compiled PDF status
+    const layoutContextLines = [];
+    if (layoutMetrics) {
+      const m = layoutMetrics.margins || {};
+      layoutContextLines.push(
+        `Compiled Preview Status: ${layoutMetrics.pageCount} page(s)${layoutMetrics.isOverflowing ? ` (OVERFLOWING Page 1 by ~${layoutMetrics.overflowPx}px)` : ' (Fits cleanly)'}`,
+        `Paper & Typography: ${layoutMetrics.paperSize || 'a4paper'}, ${layoutMetrics.fontSizePt || 10}pt, preamble=${layoutMetrics.preambleType || 'standard'}`,
+        `Margins: top=${m.topIn ?? 0.45}in, bottom=${m.bottomIn ?? 0.45}in, left=${m.leftIn ?? 0.5}in, right=${m.rightIn ?? 0.5}in | section spacing=${layoutMetrics.secBeforePt ?? 7}pt/${layoutMetrics.secAfterPt ?? 4}pt | itemsep=${layoutMetrics.itemSepPt ?? 1.5}pt`
+      );
+    }
+    if (recentChanges) {
+      layoutContextLines.push(`Recent Manual Editor Changes by User: ${recentChanges}`);
+    }
+    const telemetryBlock = layoutContextLines.length > 0
+      ? `\nLIVE EDITOR & PDF LAYOUT TELEMETRY:\n${layoutContextLines.map(l => `- ${l}`).join('\n')}\n`
+      : '';
+
     // Load dynamic learned rules from system memory
     const rulesPromptBlock = await getRulesPromptBlock();
 
+    const sharedSourceBlock = sharedResumeText && sharedResumeText.trim()
+      ? `\nSHARED / UPLOADED SOURCE RESUME IN SESSION:\n"""\n${sharedResumeText.slice(0, 24000)}\n"""\nIf the user asks to generate full code, pull missing details, or fill remaining sections from what they uploaded/shared, extract EVERY role, skill, project, education, and certification from this source resume into the LaTeX output.\n`
+      : '';
+
     const systemPrompt = `You are an expert AI Resume Consultant, Career Advisor, and LaTeX Engineer for "SR Builder".
 You are collaborating with a user on their LaTeX resume.
-${rulesPromptBlock}
+${rulesPromptBlock}${telemetryBlock}${sharedSourceBlock}
 CURRENT RESUME LATEX CODE:
 \`\`\`latex
 ${activeBaseCode}
@@ -233,19 +263,24 @@ LATEST USER MESSAGE:
 
 YOUR BEHAVIOR GUIDELINES:
 1. Act like a thoughtful, supportive, human career consultant—NOT a rigid bot. Converse warmly, clearly, and intelligently.
-2. DISCUSSIONS, QUESTIONS & TROUBLESHOOTING:
-   - If the user asks a question, gives feedback, or wants advice:
-     ANSWER DIRECTLY IN NATURAL, HELPFUL ENGLISH.
-     DO NOT output any LaTeX code block if the user is just asking a question, discussing ideas, or troubleshooting!
+2. RESUME DETAILS / COPY-PASTE CONVERSION (HIGHEST PRIORITY):
+   - If the user pastes raw resume details, bio text, experience bullets, education, or skills (either in LATEST USER MESSAGE or in RECENT CONVERSATION HISTORY followed by messages like "add all these in my resume", "put this in my resume", "update my resume", or "format this"):
+     IMMEDIATELY extract every piece of authentic information and map it cleanly into the LaTeX template, completely replacing template placeholders! Never ask "what specific section would you like to modify?" when resume content was already provided in the conversation.
+3. DISCUSSIONS, QUESTIONS & TROUBLESHOOTING:
+   - If the user asks a pure question or wants career advice (and did NOT paste resume details to add/format):
+     ANSWER DIRECTLY IN NATURAL, HELPFUL ENGLISH without outputting a LaTeX code block.
    - If the user says "no changes after accepting", "didn't change", or similar troubleshooting feedback:
      Explain warmly: "When you click 'Accept & Apply Code', the editor updates main.tex. To update the visual PDF preview on the right, please click the green 'Recompile' button at the top right of the editor. What specific changes would you like to make to your resume?"
-3. CONCRETE RESUME CODE MODIFICATIONS & JOB DESCRIPTION TAILORING:
+4. CONCRETE RESUME CODE MODIFICATIONS, LAYOUT OPTIMIZATION & JOB DESCRIPTION TAILORING:
+   - When the user says "change the layout", "reduce size", "fit on 1 page", "going out of page", or asks to fix overflow:
+     1. Use LIVE EDITOR & PDF LAYOUT TELEMETRY to see exact margins, font size, and page overflow.
+     2. Preserve the user's own LaTeX preamble & macros: if they use \\usepackage[...]{geometry}, \\titlespacing*, \\setlist[itemize], and \\section*{...}, adjust those exact commands (e.g., tighten top/bottom/left/right geometry margins, step 10pt -> 9pt if needed, compress \\titlespacing*, \\setlist itemsep, and \\vspace gaps) rather than rewriting their document into a different macro system! If they use Jake's \\resumeSubheading macros, preserve those macros instead.
    - When the user asks to modify, format, add, or rewrite something in their resume, or tailor from a Job Description:
      1. Briefly explain what you updated in 1 friendly conversational sentence.
-     2. MUST PRESERVE the exact Overleaf / Jake's Resume LaTeX structure and custom macros: \\resumeSubheading, \\resumeProjectHeading, \\resumeItem, \\resumeSubHeadingListStart, \\resumeSubHeadingListEnd. Never delete or alter these core macro definitions.
+     2. Preserve the exact template structure already used in CURRENT RESUME LATEX CODE (either custom geometry/section* or Jake's \\resumeSubheading macros). Never delete or break preamble packages.
      3. Output the COMPLETE updated LaTeX document inside a single \`\`\`latex ... \`\`\` code block.
-     4. For any new job or experience, create a clean entry with company name, job title, duration, and 2-3 strong, quantifiable bullet points formatted with standard LaTeX list tags.
-     5. Support comprehensive multi-page resumes and academic/executive CVs (1 page, 2 pages, and up to 15 pages) based on content depth. When the user provides extensive experience, projects, certifications, or detailed bullets, let the resume expand naturally into 2, 3, 4, up to 15 pages. Never arbitrarily truncate, drop, or summarize away any positions or accomplishments. You may insert \\newpage between major sections when appropriate for clean page transitions.
+     4. For any new job or experience, create a clean entry matching the document's existing style with 2-3 strong, quantifiable bullet points.
+     5. Support comprehensive multi-page resumes and academic/executive CVs (1 page up to 15 pages) when content depth requires it, UNLESS the user or layout telemetry indicates single-page compaction is desired.
      6. Make sure the LaTeX code compiles cleanly with valid syntax and no missing brackets or broken packages.
      7. Never invent fake personal contact details.`;
 
@@ -272,7 +307,7 @@ YOUR BEHAVIOR GUIDELINES:
       .trim() || 'Updated your resume code according to your request.';
 
     // Check if the user message contains a critique or problem report
-    const isCritique = /\b(wrong|error|mistake|missed|forgot|fix|incorrect|problem|broken|should not|do not use|stop using|didn't|did not|instead of|failed)\b/i.test(latestPrompt);
+    const isCritique = /\b(wrong|error|mistake|missed|forgot|fix|incorrect|problem|broken|not working|not able|unable to|should not|do not use|stop using|didn't|did not|instead of|failed|always format)\b/i.test(latestPrompt);
     if (isCritique && apiKey) {
       // Trigger background self-improvement distillation without delaying chat response
       distillAndEvaluateCritique(latestPrompt, activeBaseCode, newCode || '', apiKey).catch(e => {
@@ -495,8 +530,8 @@ router.post('/learn', async (req, res) => {
   }
 });
 
-// 3. Update rule status or content (e.g. toggle active/disabled)
-router.put('/rules/:id', async (req, res) => {
+// 3. Update rule status or content (Admin only)
+router.put('/rules/:id', authMiddleware, adminMiddleware, async (req, res) => {
   try {
     const { id } = req.params;
     const { status, ruleInstruction, category } = req.body;
@@ -511,8 +546,8 @@ router.put('/rules/:id', async (req, res) => {
   }
 });
 
-// 4. Delete a rule
-router.delete('/rules/:id', async (req, res) => {
+// 4. Delete a rule (Admin only)
+router.delete('/rules/:id', authMiddleware, adminMiddleware, async (req, res) => {
   try {
     const { id } = req.params;
     await deleteRule(id);
@@ -523,8 +558,8 @@ router.delete('/rules/:id', async (req, res) => {
   }
 });
 
-// 5. Add a verified manual rule (e.g. by admin)
-router.post('/rules/manual', async (req, res) => {
+// 5. Add a verified manual rule (Admin only)
+router.post('/rules/manual', authMiddleware, adminMiddleware, async (req, res) => {
   try {
     const { category, ruleInstruction, userFeedback, problemIdentified } = req.body;
     if (!ruleInstruction || !category) {

@@ -9,12 +9,10 @@ const __dirname = path.dirname(__filename);
 const DATA_DIR = path.resolve(__dirname, '../data');
 const JSON_FILE_PATH = path.join(DATA_DIR, 'learned_rules.json');
 
-// Ensure data directory exists
 if (!fs.existsSync(DATA_DIR)) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
 }
 
-// Seed baseline verified rules if file does not exist
 const SEED_RULES = [
   {
     _id: 'seed-rule-001',
@@ -74,7 +72,6 @@ const SEED_RULES = [
   },
 ];
 
-// Read from JSON file
 function readJsonRules() {
   try {
     if (!fs.existsSync(JSON_FILE_PATH)) {
@@ -90,7 +87,6 @@ function readJsonRules() {
   }
 }
 
-// Write to JSON file
 function writeJsonRules(rules) {
   try {
     fs.writeFileSync(JSON_FILE_PATH, JSON.stringify(rules, null, 2), 'utf-8');
@@ -99,25 +95,70 @@ function writeJsonRules(rules) {
   }
 }
 
-// Initialize seed data into JSON if missing
 readJsonRules();
 
-// Helper to check if Mongoose DB is ready
 function isDbConnected() {
   return mongoose.connection.readyState === 1;
 }
 
+function toDbDocPayload(rule) {
+  const { _id, usageCount, createdAt, updatedAt, ...rest } = rule;
+  return {
+    ...rest,
+    ruleKey: rule.ruleKey || (typeof _id === 'string' && !mongoose.isValidObjectId(_id) ? _id : `rk-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`),
+  };
+}
+
 /**
- * Get rules with filtering
+ * Sync local baseline/seed rules into MongoDB if the collection is empty
+ */
+export async function syncRulesToDatabase() {
+  if (!isDbConnected()) return 0;
+  try {
+    const jsonRules = readJsonRules();
+    let synced = 0;
+    for (const r of jsonRules) {
+      const payload = toDbDocPayload(r);
+      const exists = await LearnedRule.findOne({
+        $or: [
+          { ruleInstruction: payload.ruleInstruction },
+          ...(payload.ruleKey ? [{ ruleKey: payload.ruleKey }] : []),
+        ],
+      }).lean();
+
+      if (!exists) {
+        await LearnedRule.create({
+          ...payload,
+          usageCount: r.usageCount || 0,
+        });
+        synced++;
+      }
+    }
+    if (synced > 0) {
+      console.log(`[LearnedRulesService] Synced ${synced} rules into MongoDB.`);
+    }
+    return synced;
+  } catch (err) {
+    console.warn('[LearnedRulesService] DB sync warning:', err.message);
+    return 0;
+  }
+}
+
+/**
+ * Get rules with filtering (prefers MongoDB when connected)
  */
 export async function getRules({ status = null, includeInjections = false, limit = 50 } = {}) {
   try {
     if (isDbConnected()) {
+      const totalInDb = await LearnedRule.countDocuments();
+      if (totalInDb === 0) {
+        await syncRulesToDatabase();
+      }
       const query = {};
       if (status) query.status = status;
       if (!includeInjections) query.flaggedAsInjection = false;
       const dbRules = await LearnedRule.find(query)
-        .sort({ usageCount: -1, confidenceScore: -1 })
+        .sort({ usageCount: -1, confidenceScore: -1, createdAt: -1 })
         .limit(limit)
         .lean();
       if (dbRules && dbRules.length > 0) {
@@ -128,7 +169,6 @@ export async function getRules({ status = null, includeInjections = false, limit
     console.warn('[LearnedRulesService] DB query failed, falling back to local file:', err.message);
   }
 
-  // Fallback to local JSON storage
   let rules = readJsonRules();
   if (status) {
     rules = rules.filter(r => r.status === status);
@@ -199,8 +239,10 @@ export function checkHeuristicInjection(text) {
  * Save a newly verified rule to DB and JSON
  */
 export async function saveLearnedRule(ruleData) {
+  const ruleKey = ruleData.ruleKey || `rule-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
   const newRule = {
-    _id: ruleData._id || `rule-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+    _id: ruleData._id || ruleKey,
+    ruleKey,
     category: ruleData.category || 'GENERAL',
     userFeedback: ruleData.userFeedback || '',
     problemIdentified: ruleData.problemIdentified || '',
@@ -217,7 +259,6 @@ export async function saveLearnedRule(ruleData) {
 
   // 1. Save to JSON store
   const currentRules = readJsonRules();
-  // Check if identical rule already exists (deduplication)
   const existingIndex = currentRules.findIndex(
     r => r.ruleInstruction.toLowerCase().trim() === newRule.ruleInstruction.toLowerCase().trim()
   );
@@ -234,17 +275,19 @@ export async function saveLearnedRule(ruleData) {
     writeJsonRules(currentRules);
   }
 
-  // 2. Save to Mongo if connected
+  // 2. Save to MongoDB cleanly (without ObjectId cast error or field conflict)
   if (isDbConnected()) {
     try {
-      await LearnedRule.findOneAndUpdate(
+      const dbInsertFields = toDbDocPayload(newRule);
+      const savedDoc = await LearnedRule.findOneAndUpdate(
         { ruleInstruction: newRule.ruleInstruction },
         {
           $inc: { usageCount: 1 },
-          $setOnInsert: newRule,
+          $setOnInsert: dbInsertFields,
         },
         { upsert: true, new: true }
-      );
+      ).lean();
+      if (savedDoc) return savedDoc;
     } catch (err) {
       console.warn('[LearnedRulesService] Error saving to MongoDB:', err.message);
     }
@@ -253,13 +296,19 @@ export async function saveLearnedRule(ruleData) {
   return newRule;
 }
 
+function buildIdFilter(id) {
+  if (mongoose.isValidObjectId(id)) {
+    return { $or: [{ _id: id }, { ruleKey: id }] };
+  }
+  return { ruleKey: id };
+}
+
 /**
  * Update an existing rule's status or details
  */
 export async function updateRuleStatus(id, { status, ruleInstruction, category }) {
-  // Update JSON
   const rules = readJsonRules();
-  const rule = rules.find(r => r._id === id || String(r._id) === String(id));
+  const rule = rules.find(r => r._id === id || r.ruleKey === id || String(r._id) === String(id));
   if (rule) {
     if (status) rule.status = status;
     if (ruleInstruction) rule.ruleInstruction = ruleInstruction;
@@ -268,20 +317,24 @@ export async function updateRuleStatus(id, { status, ruleInstruction, category }
     writeJsonRules(rules);
   }
 
-  // Update DB if connected
   if (isDbConnected()) {
     try {
       const updateData = {};
       if (status) updateData.status = status;
       if (ruleInstruction) updateData.ruleInstruction = ruleInstruction;
       if (category) updateData.category = category;
-      await LearnedRule.findByIdAndUpdate(id, updateData);
+      const updatedDoc = await LearnedRule.findOneAndUpdate(
+        buildIdFilter(id),
+        { $set: updateData },
+        { new: true }
+      ).lean();
+      if (updatedDoc) return updatedDoc;
     } catch (err) {
       console.warn('[LearnedRulesService] DB update failed:', err.message);
     }
   }
 
-  return rule;
+  return rule || null;
 }
 
 /**
@@ -289,12 +342,12 @@ export async function updateRuleStatus(id, { status, ruleInstruction, category }
  */
 export async function deleteRule(id) {
   let rules = readJsonRules();
-  rules = rules.filter(r => r._id !== id && String(r._id) !== String(id));
+  rules = rules.filter(r => r._id !== id && r.ruleKey !== id && String(r._id) !== String(id));
   writeJsonRules(rules);
 
   if (isDbConnected()) {
     try {
-      await LearnedRule.findByIdAndDelete(id);
+      await LearnedRule.findOneAndDelete(buildIdFilter(id));
     } catch (err) {
       console.warn('[LearnedRulesService] DB delete failed:', err.message);
     }

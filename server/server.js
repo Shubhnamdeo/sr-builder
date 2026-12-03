@@ -9,6 +9,7 @@ import authRoutes from './routes/auth.js';
 import projectRoutes from './routes/projects.js';
 import aiRoutes from './routes/ai.js';
 import adminRoutes from './routes/admin.js';
+import { syncRulesToDatabase } from './services/learnedRulesService.js';
 
 dotenv.config();
 
@@ -93,6 +94,7 @@ async function startServer() {
       serverSelectionTimeoutMS: 5000,
     });
     console.log('MongoDB connected successfully!');
+    await syncRulesToDatabase();
   } catch (err) {
     console.warn('MongoDB connection warning:', err.message);
     console.warn('Server will continue running. Ensure MONGO_URI is set correctly in .env');

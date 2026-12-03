@@ -5,6 +5,7 @@ import './PdfPreview.css';
 
 function PdfPreview({
   pages = [],
+  layoutConfig = null,
   isEmpty,
   isCompiling,
   error,
@@ -565,6 +566,14 @@ function PdfPreview({
                   style={{
                     transform: `scale(${scale})`,
                     transformOrigin: 'top center',
+                    ...(layoutConfig ? {
+                      '--resume-font-size': `${layoutConfig.fontSizePx || 12.1}px`,
+                      '--resume-pad': `${layoutConfig.paddingPx?.top ?? 26}px ${layoutConfig.paddingPx?.right ?? 32}px ${layoutConfig.paddingPx?.bottom ?? 26}px ${layoutConfig.paddingPx?.left ?? 32}px`,
+                      '--resume-sec-before': `${layoutConfig.secBeforePt ?? 6}px`,
+                      '--resume-sec-after': `${Math.max(1.5, (layoutConfig.secAfterPt ?? 4) * 0.7)}px`,
+                      '--resume-item-gap': `${Math.max(0.5, layoutConfig.itemSepPt ?? 1.2)}px`,
+                      '--resume-sec-transform': layoutConfig.sectionUppercase ? 'uppercase' : 'none',
+                    } : {}),
                   }}
                 >
                   <div

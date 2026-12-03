@@ -208,6 +208,69 @@ export function extractQuickProfileFromText(text) {
 }
 
 /**
+ * Escapes LaTeX reserved characters safely without double-escaping
+ */
+export function escapeLatexText(str = '') {
+  if (!str) return '';
+  return String(str)
+    .replace(/(?<!\\)&/g, '\\&')
+    .replace(/(?<!\\)%/g, '\\%')
+    .replace(/(?<!\\)\$/g, '\\$')
+    .replace(/(?<!\\)_/g, '\\_')
+    .replace(/(?<!\\)#/g, '\\#');
+}
+
+/**
+ * Detects whether user chat text is a raw resume / profile paste rather than a short chat command
+ */
+export function looksLikeResumeDump(text = '') {
+  if (!text || typeof text !== 'string') return false;
+  const trimmed = text.trim();
+  if (trimmed.length < 100) return false;
+
+  const hasEmail = /[\w.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+/.test(trimmed);
+  const hasPhone = /(?:\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}/.test(trimmed);
+  const sectionHits = (
+    trimmed.match(/\b(experience|education|skills|technical skills|projects|summary|profile|objective|certifications|work history|employment|cgpa|gpa|b\.?tech|bachelor|master)\b/gi) || []
+  ).length;
+  const lineCount = trimmed.split(/\r?\n/).filter(l => l.trim().length > 0).length;
+
+  return (sectionHits >= 2 && (trimmed.length > 140 || lineCount >= 4)) ||
+    ((hasEmail || hasPhone) && (sectionHits >= 1 || trimmed.length > 180)) ||
+    (lineCount >= 6 && trimmed.length > 220);
+}
+
+/**
+ * Splits raw pasted/uploaded resume text into named sections
+ */
+function splitResumeSections(text = '') {
+  const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const sections = { header: [], summary: [], skills: [], experience: [], education: [], projects: [], certifications: [] };
+  let current = 'header';
+
+  const headingMatchers = [
+    { key: 'summary', regex: /^(?:professional\s+summary|executive\s+summary|summary|profile|about\s+me|career\s+objective|objective)[:\s]*$/i },
+    { key: 'skills', regex: /^(?:technical\s+skills|core\s+skills|skills|competencies|technologies|tech\s+stack)[:\s]*$/i },
+    { key: 'experience', regex: /^(?:work\s+experience|professional\s+experience|experience|employment\s+history|career\s+history|internships?)[:\s]*$/i },
+    { key: 'projects', regex: /^(?:key\s+projects|academic\s+projects|personal\s+projects|projects)[:\s]*$/i },
+    { key: 'education', regex: /^(?:education|academic\s+background|qualifications|degrees?)[:\s]*$/i },
+    { key: 'certifications', regex: /^(?:certifications?|licenses?|achievements|awards|superbadges)[:\s]*$/i },
+  ];
+
+  for (const line of lines) {
+    const cleanHeading = line.replace(/[•\-_*#:|]/g, ' ').replace(/\s+/g, ' ').trim();
+    const matchedHeading = headingMatchers.find(h => h.regex.test(cleanHeading) || h.regex.test(line));
+    if (matchedHeading && line.length < 45) {
+      current = matchedHeading.key;
+      continue;
+    }
+    sections[current].push(line);
+  }
+
+  return sections;
+}
+
+/**
  * Local offline fallback to populate template with extracted resume details
  * @param {string} currentCode
  * @param {string} resumeText
@@ -219,8 +282,9 @@ export function parseResumeLocally(currentCode, resumeText) {
   }
 
   const profile = extractQuickProfileFromText(resumeText);
+  const sections = splitResumeSections(resumeText);
   let updatedCode = currentCode;
-  const updates = [];
+  const updatedSections = [];
 
   // Update Name
   if (profile.name) {
@@ -228,25 +292,24 @@ export function parseResumeLocally(currentCode, resumeText) {
                             updatedCode.match(/(\\textbf\s*\{\s*\\(?:Large|Huge|huge|LARGE)\s*\\scshape\s*\{?)([A-Z][a-zA-Z\s.-]+?)(\}?\}\s*\\\\)/i) ||
                             updatedCode.match(/(\\textbf\s*\{\s*\\scshape\s*\\(?:Large|Huge|huge|LARGE)\s*\{?)([A-Z][a-zA-Z\s.-]+?)(\}?\}\s*\\\\)/i);
     if (headerNameMatch) {
-      updatedCode = updatedCode.replace(headerNameMatch[0], `${headerNameMatch[1]}${profile.name}${headerNameMatch[3]}`);
-      updates.push(`Name: ${profile.name}`);
+      updatedCode = updatedCode.replace(headerNameMatch[0], `${headerNameMatch[1]}${escapeLatexText(profile.name)}${headerNameMatch[3]}`);
+      updatedSections.push('Header Name');
     }
   }
 
   // Update Address / Location (Sanitize placeholder address)
   if (profile.address) {
     if (updatedCode.includes('San Francisco, CA')) {
-      updatedCode = updatedCode.replace('San Francisco, CA', profile.address);
-      updates.push(`Address: ${profile.address}`);
+      updatedCode = updatedCode.replace('San Francisco, CA', escapeLatexText(profile.address));
+      updatedSections.push('Address');
     } else {
       const addrMatch = updatedCode.match(/(\\begin\{center\}[\s\S]*?\\textbf\{[^\}]+\}\s*\\\\\s*(?:\\vspace\{[^}]*\}\s*)?)([A-Za-z\s.-]+,\s*[A-Za-z\s.-]+)(\s*\$\|\$)/i);
       if (addrMatch) {
-        updatedCode = updatedCode.replace(addrMatch[0], `${addrMatch[1]}${profile.address}${addrMatch[3]}`);
-        updates.push(`Address: ${profile.address}`);
+        updatedCode = updatedCode.replace(addrMatch[0], `${addrMatch[1]}${escapeLatexText(profile.address)}${addrMatch[3]}`);
+        updatedSections.push('Address');
       }
     }
   } else {
-    // If user's resume does not have an address, remove the template placeholder 'San Francisco, CA'
     updatedCode = updatedCode.replace(/San Francisco, CA\s*\$\|\$\s*/i, '');
   }
 
@@ -254,46 +317,229 @@ export function parseResumeLocally(currentCode, resumeText) {
   if (profile.email) {
     updatedCode = updatedCode.replace(
       /\\href\{mailto:[^}]+\}\{\\underline\{[^}]+\}\}/g,
-      `\\href{mailto:${profile.email}}{\\underline{${profile.email}}}`
+      `\\href{mailto:${profile.email}}{\\underline{${escapeLatexText(profile.email)}}}`
     );
-    updates.push(`Email: ${profile.email}`);
+    updatedSections.push('Email');
   }
 
   // Update Phone
   if (profile.phone) {
-    updatedCode = updatedCode.replace(
-      /\\small\s*(\+?\d[\d\s().-]{7,}\d)/g,
-      `\\small ${profile.phone}`
-    );
-    updatedCode = updatedCode.replace(
-      /\+1\s*\(555\)\s*019-2834/g,
-      profile.phone
-    );
-    updates.push(`Phone: ${profile.phone}`);
+    updatedCode = updatedCode.replace(/\\small\s*(\+?\d[\d\s().-]{7,}\d)/g, `\\small ${escapeLatexText(profile.phone)}`);
+    updatedCode = updatedCode.replace(/\+1\s*\(555\)\s*019-2834/g, escapeLatexText(profile.phone));
+    updatedSections.push('Phone');
   }
 
-  // Update LinkedIn
+  // Update LinkedIn & GitHub
   if (profile.linkedin) {
     updatedCode = updatedCode.replace(
       /\\href\{https:\/\/linkedin\.com\/in\/[^}]+\}\{\\underline\{linkedin\.com\/in\/[^}]+\}\}/g,
-      `\\href{https://linkedin.com/in/${profile.linkedin}}{\\underline{linkedin.com/in/${profile.linkedin}}}`
+      `\\href{https://linkedin.com/in/${profile.linkedin}}{\\underline{linkedin.com/in/${escapeLatexText(profile.linkedin)}}}`
     );
-    updates.push(`LinkedIn: ${profile.linkedin}`);
+    updatedSections.push('LinkedIn');
   }
 
-  // Update GitHub
   if (profile.github) {
     updatedCode = updatedCode.replace(
       /\\href\{https:\/\/github\.com\/[^}]+\}\{\\underline\{github\.com\/[^}]+\}\}/g,
-      `\\href{https://github.com/${profile.github}}{\\underline{github.com/${profile.github}}}`
+      `\\href{https://github.com/${profile.github}}{\\underline{github.com/${escapeLatexText(profile.github)}}}`
     );
-    updates.push(`GitHub: ${profile.github}`);
+    updatedSections.push('GitHub');
+  }
+
+  // Update Professional Summary if found in pasted text
+  if (sections.summary.length > 0) {
+    const cleanSummary = escapeLatexText(sections.summary.join(' '));
+    const sumSectionMatch = updatedCode.match(/(\\section\*?\{(?:Professional\s+)?Summary\}[\s\S]*?\n)([\s\S]*?)(\n\s*(?:\\vspace|\\section|\\end\{document\}))/i);
+    if (sumSectionMatch) {
+      updatedCode = updatedCode.replace(sumSectionMatch[0], `${sumSectionMatch[1]}${cleanSummary}${sumSectionMatch[3]}`);
+      updatedSections.push('Summary');
+    }
+  }
+
+  // Update Technical Skills if found (supports both Jake's template and standard itemize)
+  if (sections.skills.length > 0 && /\\section\*?\{[^}]*Skills[^}]*\}/i.test(updatedCode)) {
+    const cleanedSkills = sections.skills
+      .map(line => line.replace(/^[•\-*▪]\s*/, '').trim())
+      .filter(Boolean);
+
+    const skillsBlockMatch = updatedCode.match(/(\\section\*?\{[^}]*Skills[^}]*\}[\s\S]*?\\small\{\\item\{)([\s\S]*?)(\}\}\s*\\end\{itemize\})/i);
+    if (skillsBlockMatch && cleanedSkills.length > 0) {
+      const jakeLines = cleanedSkills.map(line => {
+        const colonIdx = line.indexOf(':');
+        if (colonIdx > 1 && colonIdx < 36) {
+          const cat = escapeLatexText(line.slice(0, colonIdx).trim());
+          const vals = escapeLatexText(line.slice(colonIdx + 1).trim());
+          return `     \\textbf{${cat}}{: ${vals}} \\\\`;
+        }
+        return `     \\textbf{Skills}{: ${escapeLatexText(line)}} \\\\`;
+      });
+      jakeLines[jakeLines.length - 1] = jakeLines[jakeLines.length - 1].replace(/\s*\\\\$/, '');
+      updatedCode = updatedCode.replace(skillsBlockMatch[0], `${skillsBlockMatch[1]}\n${jakeLines.join('\n')}\n    ${skillsBlockMatch[3]}`);
+      updatedSections.push('Technical Skills');
+    } else {
+      const stdSkillsMatch = updatedCode.match(/(\\section\*?\{[^}]*Skills[^}]*\}[\s\S]*?\\begin\{itemize\}(?:\[[^\]]*\])?\n)([\s\S]*?)(\n\s*\\end\{itemize\})/i);
+      if (stdSkillsMatch && cleanedSkills.length > 0) {
+        const stdLines = cleanedSkills.map(line => {
+          const colonIdx = line.indexOf(':');
+          if (colonIdx > 1 && colonIdx < 36) {
+            return `    \\item \\textbf{${escapeLatexText(line.slice(0, colonIdx).trim())}:} ${escapeLatexText(line.slice(colonIdx + 1).trim())}`;
+          }
+          return `    \\item ${escapeLatexText(line)}`;
+        });
+        updatedCode = updatedCode.replace(stdSkillsMatch[0], `${stdSkillsMatch[1]}${stdLines.join('\n')}${stdSkillsMatch[3]}`);
+        updatedSections.push('Technical Skills');
+      }
+    }
+  }
+
+  // Update Experience entries if Experience lines exist
+  if (sections.experience.length > 0 && /\\section\*?\{[^}]*Experience[^}]*\}/i.test(updatedCode)) {
+    const dateRegex = /(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{4}|(?:19|20)\d{2})\s*(?:[-–—]+|to)\s*(?:Present|Current|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{4}|(?:19|20)\d{2})/i;
+    const expEntries = [];
+    let activeEntry = null;
+
+    for (const rawLine of sections.experience) {
+      const isBullet = /^[•\-*▪]\s+/.test(rawLine);
+      const cleanLine = rawLine.replace(/^[•\-*▪]\s+/, '').trim();
+      const dateHit = cleanLine.match(dateRegex);
+
+      if (!isBullet && (dateHit || (!activeEntry && cleanLine.length < 95))) {
+        if (activeEntry) expEntries.push(activeEntry);
+        const dateStr = dateHit ? dateHit[0] : '';
+        const titlePart = dateHit ? cleanLine.replace(dateRegex, '').replace(/[|,–—-]+$/, '').trim() : cleanLine;
+        const parts = titlePart.split(/\s*(?:\||@|—|\s+-\s+|\s+at\s+|,)\s*/i).map(p => p.trim()).filter(Boolean);
+        activeEntry = {
+          company: parts[1] || parts[0] || 'Experience',
+          role: parts[0] || 'Role',
+          dates: dateStr || 'Dates not specified',
+          bullets: [],
+        };
+      } else if (activeEntry) {
+        activeEntry.bullets.push(cleanLine);
+      } else {
+        activeEntry = { company: 'Experience', role: 'Professional Experience', dates: '', bullets: [cleanLine] };
+      }
+    }
+    if (activeEntry) expEntries.push(activeEntry);
+
+    if (expEntries.length > 0) {
+      const hasResumeSubheading = updatedCode.includes('\\resumeSubheading');
+      const formattedEntries = expEntries.map(e => {
+        const bulletsLatex = (e.bullets.length ? e.bullets : ['Key responsibilities and accomplishments imported from resume.'])
+          .map(b => hasResumeSubheading ? `        \\resumeItem{${escapeLatexText(b)}}` : `    \\item ${escapeLatexText(b)}`)
+          .join('\n');
+        if (hasResumeSubheading) {
+          return `    \\resumeSubheading\n      {${escapeLatexText(e.company)}}{}\n      {${escapeLatexText(e.role)}}{${escapeLatexText(e.dates)}}\n      \\resumeItemListStart\n${bulletsLatex}\n      \\resumeItemListEnd`;
+        }
+        return `\\textbf{${escapeLatexText(e.role)}} \\hfill \\textbf{${escapeLatexText(e.dates)}} \\\\\n\\textit{${escapeLatexText(e.company)}}\n\\begin{itemize}\n${bulletsLatex}\n\\end{itemize}`;
+      }).join('\n\n\\vspace{2pt}\n');
+
+      const expBlockMatch = updatedCode.match(/(\\section\*?\{[^}]*Experience[^}]*\}[\s\S]*?\\resumeSubHeadingListStart\n)([\s\S]*?)(\n\s*\\resumeSubHeadingListEnd)/i);
+      if (expBlockMatch && hasResumeSubheading) {
+        updatedCode = updatedCode.replace(expBlockMatch[0], `${expBlockMatch[1]}${formattedEntries}${expBlockMatch[3]}`);
+        updatedSections.push(`Experience (${expEntries.length})`);
+      } else {
+        const stdExpMatch = updatedCode.match(/(\\section\*?\{[^}]*Experience[^}]*\}\n)([\s\S]*?)(\n\s*(?:%[^\n]*\n)?\\section\*?\{|\n\s*\\end\{document\})/i);
+        if (stdExpMatch && !hasResumeSubheading) {
+          updatedCode = updatedCode.replace(stdExpMatch[0], `${stdExpMatch[1]}\n${formattedEntries}\n${stdExpMatch[3]}`);
+          updatedSections.push(`Experience (${expEntries.length})`);
+        }
+      }
+    }
+  }
+
+  // Update Projects if Projects lines exist
+  if (sections.projects.length > 0 && /\\section\*?\{[^}]*Projects[^}]*\}/i.test(updatedCode)) {
+    const projEntries = [];
+    let activeProj = null;
+    for (const rawLine of sections.projects) {
+      const isBullet = /^[•\-*▪]\s+/.test(rawLine);
+      const cleanLine = rawLine.replace(/^[•\-*▪]\s+/, '').trim();
+      if (!isBullet && cleanLine.length < 100) {
+        if (activeProj) projEntries.push(activeProj);
+        const parts = cleanLine.split(/\s*\|\s*/);
+        activeProj = { title: parts[0] || cleanLine, stack: parts.slice(1).join(', '), bullets: [] };
+      } else if (activeProj) {
+        activeProj.bullets.push(cleanLine);
+      } else {
+        activeProj = { title: 'Key Project', stack: '', bullets: [cleanLine] };
+      }
+    }
+    if (activeProj) projEntries.push(activeProj);
+
+    if (projEntries.length > 0) {
+      const hasProjHeading = updatedCode.includes('\\resumeProjectHeading');
+      if (hasProjHeading) {
+        const projBlockMatch = updatedCode.match(/(\\section\*?\{[^}]*Projects[^}]*\}[\s\S]*?\\resumeSubHeadingListStart\n)([\s\S]*?)(\n\s*\\resumeSubHeadingListEnd)/i);
+        if (projBlockMatch) {
+          const projLatex = projEntries.map(p => {
+            const b = (p.bullets.length ? p.bullets : ['Engineered end-to-end solution from resume.'])
+              .map(x => `        \\resumeItem{${escapeLatexText(x)}}`)
+              .join('\n');
+            return `    \\resumeProjectHeading\n      {\\textbf{${escapeLatexText(p.title)}}${p.stack ? ` $|$ \\emph{${escapeLatexText(p.stack)}}` : ''}}{}\n      \\resumeItemListStart\n${b}\n      \\resumeItemListEnd`;
+          }).join('\n');
+          updatedCode = updatedCode.replace(projBlockMatch[0], `${projBlockMatch[1]}${projLatex}${projBlockMatch[3]}`);
+          updatedSections.push(`Projects (${projEntries.length})`);
+        }
+      } else {
+        const stdProjMatch = updatedCode.match(/(\\section\*?\{[^}]*Projects[^}]*\}\n)([\s\S]*?)(\n\s*(?:%[^\n]*\n)?\\section\*?\{|\n\s*\\end\{document\})/i);
+        if (stdProjMatch) {
+          const projLatex = projEntries.map(p => {
+            const b = (p.bullets.length ? p.bullets : ['Implemented key project deliverables.'])
+              .map(x => `    \\item ${escapeLatexText(x)}`)
+              .join('\n');
+            return `\\textbf{${escapeLatexText(p.title)}}${p.stack ? ` \\ $|$ \\ \\textit{${escapeLatexText(p.stack)}}` : ''}\n\\begin{itemize}\n${b}\n\\end{itemize}`;
+          }).join('\n\n\\vspace{2pt}\n');
+          updatedCode = updatedCode.replace(stdProjMatch[0], `${stdProjMatch[1]}\n${projLatex}\n${stdProjMatch[3]}`);
+          updatedSections.push(`Projects (${projEntries.length})`);
+        }
+      }
+    }
+  }
+
+  // Update Certifications if present in target template
+  if (sections.certifications.length > 0 && /\\section\*?\{[^}]*Certifications?[^}]*\}/i.test(updatedCode)) {
+    const certMatch = updatedCode.match(/(\\section\*?\{[^}]*Certifications?[^}]*\}[\s\S]*?\\begin\{itemize\}(?:\[[^\]]*\])?\n)([\s\S]*?)(\n\s*\\end\{itemize\})/i);
+    if (certMatch) {
+      const certLines = sections.certifications
+        .map(line => line.replace(/^[•\-*▪]\s*/, '').trim())
+        .filter(Boolean)
+        .map(line => `    \\item ${escapeLatexText(line)}`);
+      if (certLines.length > 0) {
+        updatedCode = updatedCode.replace(certMatch[0], `${certMatch[1]}${certLines.join('\n')}${certMatch[3]}`);
+        updatedSections.push('Certifications');
+      }
+    }
+  }
+
+  // Update Education if Education lines exist
+  if (sections.education.length > 0 && /\\section\*?\{Education\}/i.test(updatedCode)) {
+    const eduText = sections.education.join(' | ');
+    const dateMatch = eduText.match(/(?:19|20)\d{2}\s*(?:[-–—]+\s*(?:Present|(?:19|20)\d{2}))?/);
+    const line1 = escapeLatexText(sections.education[0] || 'University');
+    const line2 = escapeLatexText(sections.education.slice(1).join(' — ') || 'Degree');
+
+    if (updatedCode.includes('\\resumeSubheading')) {
+      const eduBlockMatch = updatedCode.match(/(\\section\*?\{Education\}[\s\S]*?\\resumeSubHeadingListStart\n)([\s\S]*?)(\n\s*\\resumeSubHeadingListEnd)/i);
+      if (eduBlockMatch) {
+        const eduEntry = `    \\resumeSubheading\n      {${line1}}{${escapeLatexText(dateMatch ? dateMatch[0] : '')}}\n      {${line2}}{}`;
+        updatedCode = updatedCode.replace(eduBlockMatch[0], `${eduBlockMatch[1]}${eduEntry}${eduBlockMatch[3]}`);
+        updatedSections.push('Education');
+      }
+    } else {
+      const stdEduMatch = updatedCode.match(/(\\section\*?\{Education\}\n)([\s\S]*?)(\n\s*\\end\{document\})/i);
+      if (stdEduMatch) {
+        const eduEntry = `\\textbf{${line1}} \\hfill \\textbf{${escapeLatexText(dateMatch ? dateMatch[0] : '')}} \\\\\n${line2}`;
+        updatedCode = updatedCode.replace(stdEduMatch[0], `${stdEduMatch[1]}${eduEntry}${stdEduMatch[3]}`);
+        updatedSections.push('Education');
+      }
+    }
   }
 
   const isCodeUpdate = updatedCode !== currentCode;
   const explanation = isCodeUpdate
-    ? `Extracted candidate details from your resume:\n• Name: ${profile.name || 'Not detected'}\n• Address / Location: ${profile.address || 'None specified'}\n• Phone: ${profile.phone || 'None specified'}\n• Email: ${profile.email || 'None specified'}\n• LinkedIn: ${profile.linkedin || 'None'}\n• GitHub: ${profile.github || 'None'}`
-    : 'Extracted resume text. To automatically rewrite experience and projects into LaTeX, please configure your Gemini API Key in the top right.';
+    ? `Extracted complete details (${updatedSections.join(', ')}):\n• Name: ${profile.name || 'Not detected'}\n• Address / Location: ${profile.address || 'None specified'}\n• Phone: ${profile.phone || 'None specified'}\n• Email: ${profile.email || 'None specified'}`
+    : 'Could not extract structured resume fields automatically. Please ensure Cloud AI is configured or paste clear Name, Email, Experience, Skills, and Education headings.';
 
   return { isCodeUpdate, newCode: updatedCode, explanation, profile };
 }

@@ -2,6 +2,11 @@ import mongoose from 'mongoose';
 
 const learnedRuleSchema = new mongoose.Schema(
   {
+    ruleKey: {
+      type: String,
+      index: true,
+      sparse: true,
+    },
     category: {
       type: String,
       enum: [

@@ -439,10 +439,10 @@
   margin-left: -380px;
   background-color: #ffffff;
   color: #000000;
-  padding: 26px 32px 26px 32px; /* Authentic LaTeX resume 0.45in margins */
+  padding: var(--resume-pad, 26px 32px 26px 32px); /* Dynamic LaTeX geometry margins */
   box-shadow: 0 4px 20px rgba(0, 0, 0, 0.4);
   font-family: 'Computer Modern Serif', 'LMRoman10', 'Latin Modern Roman', 'Computer Modern', 'Times New Roman', Georgia, serif;
-  font-size: 12.2px;
+  font-size: var(--resume-font-size, 12.2px);
   line-height: 1.25;
   user-select: text;
   transition: transform 0.15s ease-out;
@@ -607,12 +607,13 @@
 
 /* Resume Section Headers: Clean LaTeX with hairline horizontal titlerule extending 100% width */
 .a4-paper-sheet .latex-section {
-  font-size: 13.2px;
+  font-size: calc(var(--resume-font-size, 12.2px) + 1px);
   font-weight: 700;
+  text-transform: var(--resume-sec-transform, none);
   border-bottom: 0.8px solid #000000;
   padding-bottom: 1px;
-  margin-top: 6px;
-  margin-bottom: 2.5px;
+  margin-top: var(--resume-sec-before, 6px);
+  margin-bottom: var(--resume-sec-after, 2.5px);
   color: #000000;
   letter-spacing: 0.1px;
 }
@@ -690,8 +691,8 @@
 .a4-paper-sheet .latex-list li {
   display: flex;
   align-items: baseline;
-  margin-bottom: 1.2px;
-  font-size: 12.1px;
+  margin-bottom: var(--resume-item-gap, 1.2px);
+  font-size: var(--resume-font-size, 12.1px);
   line-height: 1.24;
   text-align: left;
   list-style: none !important;

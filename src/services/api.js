@@ -99,12 +99,21 @@ export const api = {
 
   // AI Assistant Endpoints
   ai: {
-    chat: (messages, currentCode, userInstruction, options = {}) =>
-      request('/ai/chat', {
+    chat: (messages, currentCode, userInstruction, options = {}) => {
+      const { layoutMetrics = null, recentChanges = null, sharedResumeText = null, ...fetchOptions } = options;
+      return request('/ai/chat', {
         method: 'POST',
-        body: JSON.stringify({ messages, currentCode, userInstruction }),
-        ...options,
-      }),
+        body: JSON.stringify({
+          messages,
+          currentCode,
+          userInstruction,
+          layoutMetrics,
+          recentChanges,
+          sharedResumeText,
+        }),
+        ...fetchOptions,
+      });
+    },
 
     polish: (snippet, instruction, currentCode, options = {}) =>
       request('/ai/polish', {

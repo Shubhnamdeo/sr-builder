@@ -1,7 +1,13 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { api } from '../../services/api.js';
 import { SOFTWARE_ENGINEER_TEMPLATE } from '../../utils/latexTemplates.js';
-import { extractTextFromFile, parseResumeLocally, extractQuickProfileFromText } from '../../utils/pdfTextExtractor.js';
+import {
+  extractTextFromFile,
+  parseResumeLocally,
+  extractQuickProfileFromText,
+  looksLikeResumeDump,
+} from '../../utils/pdfTextExtractor.js';
+import { optimizeLatexLayout, extractLatexLayoutConfig } from '../../utils/latexLayout.js';
 import './AiResumeModal.css';
 
 // Extract the updated section/code for a clean preview without red and green markings
@@ -39,33 +45,52 @@ let cachedWorkingModel = null;
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
 // Multi-candidate Gemini caller: uses active Google Generative Language models with auto-retry and 5s break
-async function callGeminiApi(apiKey, currentCode, userInstruction, signal = null) {
+async function callGeminiApi(apiKey, currentCode, userInstruction, signal = null, historyMessages = [], telemetry = {}) {
   const activeKey = (apiKey || DEFAULT_API_KEY).trim();
+  if (!activeKey) {
+    throw new Error('Client Gemini API key not configured.');
+  }
   const baseCodeToUse = (currentCode && currentCode.includes('\\documentclass'))
     ? currentCode
     : SOFTWARE_ENGINEER_TEMPLATE;
 
+  const conversationHistory = (historyMessages || [])
+    .slice(-6)
+    .map(m => `${m.sender === 'user' ? 'User' : 'Assistant'}: ${m.text || ''}`)
+    .join('\n');
+
+  const { layoutMetrics = null, recentChanges = null } = telemetry || {};
+  const layoutSummary = layoutMetrics
+    ? `\nLIVE LAYOUT TELEMETRY: ${layoutMetrics.pageCount} page(s)${layoutMetrics.isOverflowing ? ` (OVERFLOWING Page 1 by ~${layoutMetrics.overflowPx}px)` : ' (Fits cleanly)'}, ${layoutMetrics.paperSize}, ${layoutMetrics.fontSizePt}pt, preamble=${layoutMetrics.preambleType}, margins=${layoutMetrics.margins?.topIn}in/${layoutMetrics.margins?.leftIn}in.`
+    : '';
+  const changesSummary = recentChanges ? `\nRECENT MANUAL EDITOR EDITS: ${recentChanges}` : '';
+
   const prompt = `You are an expert AI Resume Consultant, Career Advisor, and LaTeX Engineer for "SR Builder".
 The user is working on their LaTeX resume.
+${layoutSummary}${changesSummary}
 
 CURRENT RESUME LATEX CODE:
 \`\`\`latex
 ${baseCodeToUse}
 \`\`\`
-
+${conversationHistory ? `\nRECENT CONVERSATION HISTORY:\n${conversationHistory}\n` : ''}
 USER'S MESSAGE:
 "${userInstruction}"
 
 Strict Guidelines:
-1. If the user asks a question, gives conversational feedback, or is troubleshooting (e.g. "no changes after accepting"):
+1. If the user pastes resume details (either in this message or earlier in RECENT CONVERSATION HISTORY) and says "add all these in my resume", "format this", or similar:
+   - IMMEDIATELY extract all authentic details and update the complete LaTeX document, replacing any template placeholder text.
+2. If the user asks to "change the layout", "reduce size", "fit on 1 page", or fix page overflow:
+   - Use the live layout telemetry above and optimize their EXACT preamble style (if they use \\usepackage[...]{geometry}, \\titlespacing*, \\setlist[itemize], and \\section*, adjust those margins, font size 10pt -> 9pt, and \\vspace gaps cleanly; if they use \\resumeSubheading / fullpage, preserve those macros).
+3. If the user asks a pure question, gives conversational feedback, or is troubleshooting (e.g. "no changes after accepting"):
    - Do NOT output any LaTeX code block.
    - Reply conversationally with clear, helpful instructions.
    - If they ask about "no changes after accepting", explain that clicking "Accept & Apply Code" updates main.tex, and they need to click the green "Recompile" button at the top right of the editor to refresh the PDF preview.
-2. If the user asks to modify, format, change, rewrite, or tailor their resume for a Job Description:
+4. If the user asks to modify, format, change, rewrite, or tailor their resume for a Job Description:
    - Provide a brief 1-sentence friendly explanation.
-   - MUST preserve the exact Overleaf / Jake's resume structure and custom macros: \resumeSubheading, \resumeProjectHeading, \resumeItem, \resumeSubHeadingListStart, \resumeSubHeadingListEnd. Never delete or alter these core macro definitions.
+   - Preserve the existing template structure and macros already in CURRENT RESUME LATEX CODE. Never delete or break preamble packages.
    - Output the COMPLETE updated compilable LaTeX code inside a single \`\`\`latex ... \`\`\` block.
-   - Support comprehensive multi-page resumes and academic/executive CVs (1 page, 2 pages, up to 15 pages) based on content depth. Never arbitrarily truncate, drop, or summarize away any experience, education, projects, or certifications. Allow the document to expand into 2, 3, 4, up to 15 pages. Insert \`\\newpage\` between major sections when appropriate for clean page breaks.
+   - Support comprehensive multi-page resumes (1 page up to 15 pages) when depth requires it, or compact single-page layout when requested.
    - Never corrupt packages or inject fake user data.`;
 
   const payload = {
@@ -151,6 +176,9 @@ Strict Guidelines:
 // Multi-candidate Gemini caller for resume extraction from uploaded PDF / TXT
 async function callGeminiResumeExtraction(apiKey, currentCode, resumeText, signal = null) {
   const activeKey = (apiKey || DEFAULT_API_KEY).trim();
+  if (!activeKey) {
+    throw new Error('Client Gemini API key not configured.');
+  }
   const baseCodeToUse = (currentCode && currentCode.includes('\\documentclass'))
     ? currentCode
     : SOFTWARE_ENGINEER_TEMPLATE;
@@ -331,6 +359,25 @@ function generateModifiedCode(currentCode, instruction, extraContext = '') {
     };
   }
 
+  // 3b. Clean up stray literal /resume or broken \resume fragments if requested
+  if (/(?:remove|clean|fix|strip|delete|seeing|show(?:ing)?\s+up|see)\b.*(?:\/resume|\\resume)/i.test(inst) || /\/resume\b/i.test(inst)) {
+    const before = text;
+    text = text.replace(/(?<!https?:\/\/[^\s}]*)\/resume\b/gi, '');
+    text = text.replace(/^\s*\\resume(?![a-zA-Z]).*$/gm, '');
+    if (text !== before) {
+      return {
+        isCodeUpdate: true,
+        newCode: text,
+        explanation: 'Removed stray `/resume` fragments from your LaTeX source. Recompiling now.'
+      };
+    }
+    return {
+      isCodeUpdate: false,
+      newCode: currentCode,
+      explanation: 'No literal `/resume` text was found in `main.tex`. The LaTeX preview renderer now expands nested `\\resumeProjectHeading`, `\\resumeSubheading`, and `\\resumeItem` macros cleanly so macro names never leak into the PDF.'
+    };
+  }
+
   // 4. Font Size / Document Sizing intent
   const fontSizeMatch = inst.match(/(?:change|set|make|switch|adjust)?\s*(?:the\s+)?(?:font\s+size|text\s+size|document\s+size|size)\s+(?:to|as)?\s*(\d{1,2})\s*(?:pt)?/i) ||
                         inst.match(/\b(\d{1,2})\s*pt\b/i);
@@ -377,26 +424,22 @@ function generateModifiedCode(currentCode, instruction, extraContext = '') {
     return { isCodeUpdate: true, newCode: text, explanation };
   }
 
-  // Compact layout / tighten spacing / fit 1 page
-  if (/(?:compact|tighten|fit\s+1\s+page|reduce\s+spacing|reduce\s+margins)/i.test(inst)) {
-    text = text
-      .replace(/\\addtolength\{\\topmargin\}\{[^}]+\}/, '\\addtolength{\\topmargin}{-0.9in}')
-      .replace(/\\addtolength\{\\textheight\}\{[^}]+\}/, '\\addtolength{\\textheight}{1.8in}')
-      .replace(/itemsep=-1pt/g, 'itemsep=-2pt')
-      .replace(/\\vspace\{-6pt\}/g, '\\vspace{-8pt}');
-    explanation = 'Adjusted margins and item spacing for a compact layout.';
-    return { isCodeUpdate: true, newCode: text, explanation };
+  // Compact / Fix Overflow / Change Layout (supports geometry, titlesec, enumitem, AND fullpage templates)
+  if (/(?:change\s+(?:the\s+)?layout|fix\s+(?:the\s+)?layout|adjust\s+(?:the\s+)?layout|compact|tighten|fit\s+(?:on(?:to)?\s+)?(?:1|one)\s*page|going\s+out\s+of\s+(?:the\s+)?page|out\s+of\s+page|overflow|reduce\s+(?:the\s+)?(?:size|spacing|margins|layout)|shrink)/i.test(inst)) {
+    const optRes = optimizeLatexLayout(text, 'fit-one-page');
+    if (optRes.isCodeUpdate) {
+      explanation = `Optimized your resume layout to fit cleanly without overflowing (${optRes.changesMade.join('; ')}).`;
+      return { isCodeUpdate: true, newCode: optRes.newCode, explanation };
+    }
   }
 
-  // Expand spacing / increase margins
-  if (/(?:expand\s+spacing|increase\s+spacing|increase\s+margins|more\s+space)/i.test(inst)) {
-    text = text
-      .replace(/\\addtolength\{\\topmargin\}\{[^}]+\}/, '\\addtolength{\\topmargin}{-0.65in}')
-      .replace(/itemsep=-1pt/g, 'itemsep=0pt')
-      .replace(/itemsep=-2pt/g, 'itemsep=0pt')
-      .replace(/\\vspace\{-8pt\}/g, '\\vspace{-4pt}');
-    explanation = 'Increased document margins and section spacing.';
-    return { isCodeUpdate: true, newCode: text, explanation };
+  // Expand spacing / increase margins / more breathing room
+  if (/(?:expand\s+(?:spacing|layout)|increase\s+spacing|increase\s+margins|wider\s+margins|more\s+space|spacious)/i.test(inst)) {
+    const optRes = optimizeLatexLayout(text, 'spacious');
+    if (optRes.isCodeUpdate) {
+      explanation = `Expanded document margins and section spacing (${optRes.changesMade.join('; ')}).`;
+      return { isCodeUpdate: true, newCode: optRes.newCode, explanation };
+    }
   }
 
   // Candidate Name intent
@@ -627,11 +670,41 @@ function getResumeSummary(latexCode = '') {
   return summary;
 }
 
+// Detect if current message or preceding chat turn / session upload contains raw resume details
+function findResumeDumpInContext(trimmedText = '', historyMessages = [], sharedResumeText = '') {
+  if (looksLikeResumeDump(trimmedText)) {
+    return { resumeText: trimmedText, fromHistory: false };
+  }
+
+  const lower = trimmedText.toLowerCase();
+  const isFollowUpAdd = /\b(add all|add these|add this|put all|put this|put these|apply this|apply these|apply above|use above|use this|format this|format all|convert this|convert all|extract this|add above|into my resume|in my resume|generate all|from my resume|from what i shared|uploaded resume|shared resume|generate complete|everything from)\b/i.test(lower);
+  if (isFollowUpAdd) {
+    if (Array.isArray(historyMessages)) {
+      for (let i = historyMessages.length - 1; i >= 0; i--) {
+        const msg = historyMessages[i];
+        if (msg?.sender === 'user' && msg?.text && msg.text !== trimmedText) {
+          if (looksLikeResumeDump(msg.text) || (msg.text.trim().length >= 140 && !msg.text.startsWith('📄 Uploaded resume:'))) {
+            return { resumeText: msg.text.trim(), fromHistory: true };
+          }
+        }
+      }
+    }
+    if (sharedResumeText && sharedResumeText.trim().length >= 80) {
+      return { resumeText: sharedResumeText.trim(), fromHistory: true };
+    }
+  }
+  return null;
+}
+
 // Helper to determine if user message is an edit instruction vs a general question
-function isCodeEditInstruction(text = '') {
+function isCodeEditInstruction(text = '', historyMessages = [], sharedResumeText = '') {
+  if (findResumeDumpInContext(text, historyMessages, sharedResumeText)) {
+    return true;
+  }
+
   const lower = text.toLowerCase().trim();
 
-  // Informational / listing queries: NOT a code edit
+  // Pure listing / pure greetings: NOT a code edit
   if (
     lower.includes('list the info') ||
     lower.includes('list infromation') ||
@@ -657,17 +730,19 @@ function isCodeEditInstruction(text = '') {
     return false;
   }
 
-  // Keywords indicating code modification
+  // Natural-language edit & generation keywords
   const editKeywords = [
     'change', 'update', 'replace', 'modify', 'add', 'remove', 'delete',
-    'rewrite', 'edit', 'tailor', 'reformat', 'fix', 'tighten', 'compact',
-    'font', 'size', 'margin', 'spacing', 'pt', 'bullet', 'section', 'header'
+    'rewrite', 'edit', 'tailor', 'reformat', 'format', 'fix', 'tighten', 'compact',
+    'put', 'apply', 'extract', 'convert', 'generate', 'make', 'improve', 'polish',
+    'include', 'insert', 'move', 'reorder', 'font', 'size', 'margin', 'spacing',
+    'pt', 'bullet', 'section', 'header', 'layout', 'overflow', 'shrink', 'fit', 'page', 'reduce'
   ];
 
   return editKeywords.some(kw => lower.includes(kw));
 }
 
-function AiResumeModal({ isOpen, onClose, currentCode = '', onApplyCode }) {
+function AiResumeModal({ isOpen, onClose, currentCode = '', layoutMetrics = null, recentChanges = null, onApplyCode }) {
   const [activeTab, setActiveTab] = useState('chat'); // 'chat', 'jd'
   const [inputMessage, setInputMessage] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);
@@ -744,9 +819,100 @@ function AiResumeModal({ isOpen, onClose, currentCode = '', onApplyCode }) {
 
   const messagesEndRef = useRef(null);
   const fileInputRef = useRef(null);
+  const chatInputRef = useRef(null);
   const [isDragging, setIsDragging] = useState(false);
+  const [sharedResumeText, setSharedResumeText] = useState('');
+  const [autoApplyAndRecompile, setAutoApplyAndRecompile] = useState(true);
+  const [showToolsMenu, setShowToolsMenu] = useState(false);
 
-  // Handle uploaded resume file (PDF, TXT, TEX)
+  // Auto-resize the multi-line copy/paste chat textarea
+  const adjustChatInputHeight = () => {
+    const el = chatInputRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
+  };
+
+  useEffect(() => {
+    adjustChatInputHeight();
+  }, [inputMessage]);
+
+  // Shared resume extraction pipeline used by both file uploads and raw pasted resumes
+  const runResumeExtractionPipeline = async (resumeText, signal) => {
+    const profile = extractQuickProfileFromText(resumeText);
+    let modifiedCode = currentCode;
+    let aiExplanation = '';
+    let isCodeUpdate = false;
+    let cloudFailureReason = '';
+
+    // 1. Try Backend AI Endpoint first
+    try {
+      const backendRes = await api.ai.parseResume(resumeText, currentCode, { signal });
+      if (backendRes && (backendRes.text || backendRes.newCode)) {
+        aiExplanation = backendRes.text || 'I have populated your resume with your authentic experience:';
+        if (backendRes.isCodeUpdate && backendRes.newCode && backendRes.newCode !== currentCode) {
+          modifiedCode = backendRes.newCode;
+          isCodeUpdate = true;
+        }
+      }
+    } catch (backendErr) {
+      if (backendErr.name === 'AbortError' || backendErr.message?.includes('aborted')) throw backendErr;
+      cloudFailureReason = backendErr.message || 'Backend AI unavailable';
+      console.warn('Backend parse resume error, trying direct Gemini client:', backendErr);
+    }
+
+    // 2. Fallback to direct client-side Gemini if backend didn't update and client key exists
+    if (!isCodeUpdate && (apiKey || DEFAULT_API_KEY).trim()) {
+      try {
+        const directGeminiRes = await callGeminiResumeExtraction(apiKey, currentCode, resumeText, signal);
+        if (directGeminiRes.isCodeUpdate) {
+          modifiedCode = directGeminiRes.newCode;
+          aiExplanation = directGeminiRes.explanation;
+          isCodeUpdate = true;
+        }
+      } catch (geminiErr) {
+        if (geminiErr.name === 'AbortError' || geminiErr.message?.includes('aborted')) throw geminiErr;
+        cloudFailureReason = cloudFailureReason || geminiErr.message;
+        console.warn('Direct Gemini resume extraction failed, using local offline parser:', geminiErr);
+      }
+    }
+
+    // 3. Offline / local structured fallback if Cloud AI could not run
+    if (!isCodeUpdate) {
+      const localRes = parseResumeLocally(currentCode, resumeText);
+      modifiedCode = localRes.newCode;
+      aiExplanation = localRes.explanation;
+      isCodeUpdate = localRes.isCodeUpdate;
+      if (cloudFailureReason) {
+        aiExplanation = `⚠️ Cloud AI was unreachable (${cloudFailureReason}), so I used the built-in structured parser.\n\n${aiExplanation}`;
+      }
+    }
+
+    // 4. Ensure template address placeholder 'San Francisco, CA' is replaced with authentic user address or removed
+    if (profile?.address) {
+      if (modifiedCode.includes('San Francisco, CA')) {
+        modifiedCode = modifiedCode.replace('San Francisco, CA', profile.address);
+        isCodeUpdate = true;
+      }
+    } else if (modifiedCode.includes('San Francisco, CA')) {
+      modifiedCode = modifiedCode.replace(/San Francisco, CA\s*\$\|\$\s*/i, '');
+      isCodeUpdate = true;
+    }
+
+    const parsedDetailsBanner = [
+      `📄 **Resume Details Extracted:**`,
+      `• **Name:** ${profile?.name || 'Detected in resume'}`,
+      `• **Address / Location:** ${profile?.address ? profile.address : '*(None specified in resume — template placeholder removed)*'}`,
+      `• **Phone:** ${profile?.phone || 'None specified'}`,
+      `• **Email:** ${profile?.email || 'None specified'}`,
+      profile?.linkedin ? `• **LinkedIn:** ${profile.linkedin}` : null,
+      profile?.github ? `• **GitHub:** ${profile.github}` : null,
+    ].filter(Boolean).join('\n');
+
+    return { profile, modifiedCode, aiExplanation, isCodeUpdate, parsedDetailsBanner };
+  };
+
+  // Handle uploaded resume file (PDF, DOCX, TXT, TEX)
   const handleFileUpload = async (e) => {
     const file = e.target?.files?.[0];
     if (!file) return;
@@ -772,9 +938,8 @@ function AiResumeModal({ isOpen, onClose, currentCode = '', onApplyCode }) {
     ]);
 
     try {
-      // 1. Client-side extraction via pdfjs-dist / FileReader
       const resumeText = await extractTextFromFile(file);
-      const profile = extractQuickProfileFromText(resumeText);
+      setSharedResumeText(resumeText);
 
       setActiveTasks(prev => [
         { ...prev[0], status: 'completed', title: `Extracted text from ${file.name}` },
@@ -782,60 +947,12 @@ function AiResumeModal({ isOpen, onClose, currentCode = '', onApplyCode }) {
         prev[2]
       ]);
 
-      let modifiedCode = currentCode;
-      let aiExplanation = '';
-      let isCodeUpdate = false;
-
-      // 2. Try Backend AI Endpoint first
-      try {
-        const backendRes = await api.ai.parseResume(resumeText, currentCode, { signal: abortController.signal });
-        if (backendRes && (backendRes.text || backendRes.newCode)) {
-          aiExplanation = backendRes.text || 'I have populated your resume with your authentic experience:';
-          if (backendRes.isCodeUpdate && backendRes.newCode && backendRes.newCode !== currentCode) {
-            modifiedCode = backendRes.newCode;
-            isCodeUpdate = true;
-          }
-        }
-      } catch (backendErr) {
-        if (backendErr.name === 'AbortError' || backendErr.message?.includes('aborted')) return;
-        console.warn('Backend parse resume error, trying direct Gemini client:', backendErr);
-      }
-
-      // 3. Fallback to direct client-side Gemini if backend didn't update
-      if (!isCodeUpdate) {
-        try {
-          const directGeminiRes = await callGeminiResumeExtraction(apiKey, currentCode, resumeText, abortController.signal);
-          if (directGeminiRes.isCodeUpdate) {
-            modifiedCode = directGeminiRes.newCode;
-            aiExplanation = directGeminiRes.explanation;
-            isCodeUpdate = true;
-          }
-        } catch (geminiErr) {
-          if (geminiErr.name === 'AbortError' || geminiErr.message?.includes('aborted')) return;
-          console.warn('Direct Gemini resume extraction failed, using local offline parser:', geminiErr);
-        }
-      }
-
-      // 4. Offline / local fallback if no API key
-      if (!isCodeUpdate) {
-        const localRes = parseResumeLocally(currentCode, resumeText);
-        modifiedCode = localRes.newCode;
-        aiExplanation = localRes.explanation;
-        isCodeUpdate = localRes.isCodeUpdate;
-      }
-
-      // 5. Ensure template address placeholder 'San Francisco, CA' is replaced with authentic user address or removed
-      if (profile?.address) {
-        if (modifiedCode.includes('San Francisco, CA')) {
-          modifiedCode = modifiedCode.replace('San Francisco, CA', profile.address);
-          isCodeUpdate = true;
-        }
-      } else {
-        if (modifiedCode.includes('San Francisco, CA')) {
-          modifiedCode = modifiedCode.replace(/San Francisco, CA\s*\$\|\$\s*/i, '');
-          isCodeUpdate = true;
-        }
-      }
+      const {
+        modifiedCode,
+        aiExplanation,
+        isCodeUpdate,
+        parsedDetailsBanner,
+      } = await runResumeExtractionPipeline(resumeText, abortController.signal);
 
       setActiveTasks(prev => [
         prev[0],
@@ -844,26 +961,23 @@ function AiResumeModal({ isOpen, onClose, currentCode = '', onApplyCode }) {
       ]);
 
       const snippet = isCodeUpdate ? getChangedSnippet(currentCode, modifiedCode) : '';
-
-      const parsedDetailsBanner = [
-        `📄 **Resume Details Extracted:**`,
-        `• **Name:** ${profile?.name || 'Detected in resume'}`,
-        `• **Address / Location:** ${profile?.address ? profile.address : '*(None specified in resume — template placeholder removed)*'}`,
-        `• **Phone:** ${profile?.phone || 'None specified'}`,
-        `• **Email:** ${profile?.email || 'None specified'}`,
-        profile?.linkedin ? `• **LinkedIn:** ${profile.linkedin}` : null,
-        profile?.github ? `• **GitHub:** ${profile.github}` : null,
-      ].filter(Boolean).join('\n');
+      let autoApplied = false;
+      if (isCodeUpdate && autoApplyAndRecompile && onApplyCode && modifiedCode) {
+        onApplyCode(modifiedCode);
+        autoApplied = true;
+      }
 
       setChatHistory(prev => [
         ...prev,
         {
           id: 'ai-up-' + Date.now(),
           sender: 'ai',
-          text: `${parsedDetailsBanner}\n\n${aiExplanation}\n\nReview the code preview below and click 'Accept & Apply Code' to update main.tex. Once applied, we can continue refining sections, tailoring for roles, or adjusting spacing right here!`,
+          text: `${parsedDetailsBanner}\n\n${aiExplanation}\n\n${autoApplied ? '✓ Automatically applied changes to main.tex and recompiled the PDF preview! Ask any follow-up edits right here (or click Revert below).' : "Review the code preview below and click 'Accept & Apply to Code' to update main.tex."}`,
           hasDiff: isCodeUpdate,
           snippet: snippet,
           proposedCode: isCodeUpdate ? modifiedCode : null,
+          previousCode: isCodeUpdate ? currentCode : null,
+          autoApplied,
         }
       ]);
     } catch (err) {
@@ -970,8 +1084,12 @@ function AiResumeModal({ isOpen, onClose, currentCode = '', onApplyCode }) {
       return;
     }
 
-    // Determine processing mode: 'code' (code edits/diffs) vs 'chat' (general conversation)
-    const isCodeEdit = isCodeEditInstruction(trimmed);
+    // Determine if this turn is a raw resume paste (or references pasted/uploaded resume text in session)
+    const resumeDumpMatch = findResumeDumpInContext(trimmed, chatHistory, sharedResumeText);
+    if (looksLikeResumeDump(trimmed)) {
+      setSharedResumeText(trimmed);
+    }
+    const isCodeEdit = isCodeEditInstruction(trimmed, chatHistory, sharedResumeText);
     setProcessingMode(isCodeEdit ? 'code' : 'chat');
     setIsProcessing(true);
 
@@ -983,14 +1101,14 @@ function AiResumeModal({ isOpen, onClose, currentCode = '', onApplyCode }) {
 
     if (isCodeEdit) {
       setActiveTasks([
-        { id: 't1', title: 'Analyzing resume context & prompt intent', status: 'running' },
-        { id: 't2', title: 'Consulting Gemini 2.5 Flash model...', status: 'pending' },
+        { id: 't1', title: resumeDumpMatch ? 'Extracting pasted resume structure & details...' : 'Analyzing resume context & prompt intent', status: 'running' },
+        { id: 't2', title: 'Consulting Gemini 3.5 Flash model...', status: 'pending' },
         { id: 't3', title: 'Validating LaTeX syntax & compiling preview diff', status: 'pending' },
       ]);
 
       stepTimer = setTimeout(() => {
         setActiveTasks(prev => [
-          { ...prev[0], status: 'completed', title: 'Analyzed resume structure & prompt intent' },
+          { ...prev[0], status: 'completed', title: resumeDumpMatch ? 'Parsed pasted resume details' : 'Analyzed resume structure & prompt intent' },
           { ...prev[1], status: 'running' },
           prev[2]
         ]);
@@ -1006,42 +1124,69 @@ function AiResumeModal({ isOpen, onClose, currentCode = '', onApplyCode }) {
       let aiExplanation = '';
       let isCodeUpdate = false;
 
-      // 1. Try Backend AI Endpoint first (runs server-side with Gemini flash models & auto-retry)
-      try {
-        const backendRes = await api.ai.chat(newChat, currentCode, text, { signal: abortController.signal });
-        if (backendRes && (backendRes.text || backendRes.newCode)) {
-          aiExplanation = backendRes.text || 'I have updated your resume code:';
-          if (backendRes.isCodeUpdate && backendRes.newCode && backendRes.newCode !== currentCode) {
-            modifiedCode = backendRes.newCode;
-            isCodeUpdate = true;
-          }
+      if (resumeDumpMatch) {
+        // Dedicated resume-extraction pipeline for pasted resumes & follow-ups like "add all these in my resume"
+        const extracted = await runResumeExtractionPipeline(resumeDumpMatch.resumeText, abortController.signal);
+        modifiedCode = extracted.modifiedCode;
+        isCodeUpdate = extracted.isCodeUpdate;
+        aiExplanation = `${extracted.parsedDetailsBanner}\n\n${extracted.aiExplanation}`;
+        if (isCodeUpdate) {
+          aiExplanation += `\n\nReview the code preview below and click 'Accept & Apply to Code' to update main.tex.`;
         }
-      } catch (backendErr) {
-        if (backendErr.name === 'AbortError' || backendErr.message?.includes('aborted')) {
-          return;
-        }
-        console.warn('Backend AI chat error, trying direct Gemini client:', backendErr);
-
-        // 2. Direct Gemini API call with auto-retry and 5s backoff
+      } else {
+        // Standard chat/modification flow
+        let cloudErrMsg = '';
         try {
-          const directRes = await callGeminiApi(apiKey || DEFAULT_API_KEY, currentCode, text, abortController.signal);
-          aiExplanation = directRes.explanation;
-          if (directRes.isCodeUpdate && directRes.newCode && directRes.newCode !== currentCode) {
-            modifiedCode = directRes.newCode;
-            isCodeUpdate = true;
+          const backendRes = await api.ai.chat(newChat, currentCode, text, {
+            signal: abortController.signal,
+            layoutMetrics,
+            recentChanges,
+            sharedResumeText: sharedResumeText || null,
+          });
+          if (backendRes && (backendRes.text || backendRes.newCode)) {
+            aiExplanation = backendRes.text || 'I have updated your resume code:';
+            if (backendRes.isCodeUpdate && backendRes.newCode && backendRes.newCode !== currentCode) {
+              modifiedCode = backendRes.newCode;
+              isCodeUpdate = true;
+            }
           }
-        } catch (directErr) {
-          if (directErr.name === 'AbortError' || directErr.message?.includes('aborted')) {
+        } catch (backendErr) {
+          if (backendErr.name === 'AbortError' || backendErr.message?.includes('aborted')) {
             return;
           }
-          console.warn('Direct Gemini API call failed, falling back to local intent parser:', directErr);
+          cloudErrMsg = backendErr.message || 'Backend AI unavailable';
+          console.warn('Backend AI chat error, trying direct Gemini client:', backendErr);
 
-          // 3. Built-in conversational parser
-          const localRes = generateModifiedCode(currentCode, text);
-          aiExplanation = localRes.explanation;
-          if (localRes.isCodeUpdate && localRes.newCode && localRes.newCode !== currentCode) {
-            modifiedCode = localRes.newCode;
-            isCodeUpdate = true;
+          try {
+            const directRes = await callGeminiApi(
+              apiKey || DEFAULT_API_KEY,
+              currentCode,
+              sharedResumeText ? `${text}\n\n[Session Resume Source Available:\n${sharedResumeText.slice(0, 12000)}]` : text,
+              abortController.signal,
+              newChat,
+              { layoutMetrics, recentChanges }
+            );
+            aiExplanation = directRes.explanation;
+            if (directRes.isCodeUpdate && directRes.newCode && directRes.newCode !== currentCode) {
+              modifiedCode = directRes.newCode;
+              isCodeUpdate = true;
+            }
+          } catch (directErr) {
+            if (directErr.name === 'AbortError' || directErr.message?.includes('aborted')) {
+              return;
+            }
+            console.warn('Direct Gemini API call failed, falling back to local intent parser:', directErr);
+
+            const localRes = generateModifiedCode(currentCode, text);
+            aiExplanation = localRes.explanation;
+            if (localRes.isCodeUpdate && localRes.newCode && localRes.newCode !== currentCode) {
+              modifiedCode = localRes.newCode;
+              isCodeUpdate = true;
+            } else if (!aiExplanation || aiExplanation.startsWith('I understood "')) {
+              aiExplanation =
+                `⚠️ Cloud AI could not be reached (${cloudErrMsg}). ` +
+                `You can click **"Set API Key"** at the top to use your personal Gemini key right away, or ask to **"fit on 1 page"** / **"change the layout"** or **paste your entire resume text below**.`;
+            }
           }
         }
       }
@@ -1049,29 +1194,44 @@ function AiResumeModal({ isOpen, onClose, currentCode = '', onApplyCode }) {
       if (isCodeEdit) {
         setActiveTasks(prev => [
           prev[0],
-          { ...prev[1], status: 'completed', title: 'Gemini 2.5 Flash completed generation' },
-          { ...prev[2], status: 'running' }
+          { ...prev[1], status: 'completed', title: 'Completed AI generation' },
+          { ...prev[2], status: 'completed', title: 'Preview & LaTeX validation ready' }
         ]);
       }
 
       const aiMsgId = 'ai-' + Date.now();
 
-      // Trigger continual self-improvement learning in background if this was a critique
-      const isCritique = /\b(wrong|error|mistake|missed|forgot|fix|incorrect|problem|broken|should not|do not use|stop using|didn't|did not|instead of|failed)\b/i.test(trimmed);
+      // Trigger continual self-improvement learning in background if this was a critique or flaw report
+      const isCritique = /\b(wrong|error|mistake|missed|forgot|fix|incorrect|problem|broken|not working|not able|unable to|should not|do not use|stop using|didn't|did not|instead of|failed|always format)\b/i.test(trimmed);
+      let learnedNote = '';
       if (isCritique) {
-        api.ai.learnFromCritique(trimmed, currentCode, modifiedCode).catch(() => {});
+        try {
+          const learnRes = await api.ai.learnFromCritique(trimmed, currentCode, modifiedCode);
+          if (learnRes?.isLearned && learnRes?.savedRule?.ruleInstruction) {
+            learnedNote = `\n\n_Adaptive AI updated: Saved new directive [${learnRes.savedRule.category}] so future resumes follow this automatically._`;
+          }
+        } catch {
+          // Non-blocking background learn fallback
+        }
       }
 
       if (isCodeUpdate && modifiedCode !== currentCode) {
+        let autoApplied = false;
+        if (autoApplyAndRecompile && onApplyCode) {
+          onApplyCode(modifiedCode);
+          autoApplied = true;
+        }
         setChatHistory([
           ...newChat,
           {
             id: aiMsgId,
             sender: 'ai',
-            text: aiExplanation,
+            text: `${aiExplanation}${autoApplied ? '\n\n✓ Automatically applied to main.tex and recompiled PDF preview.' : ''}${learnedNote}`,
             hasDiff: true,
             snippet: getChangedSnippet(currentCode, modifiedCode),
             proposedCode: modifiedCode,
+            previousCode: currentCode,
+            autoApplied,
           }
         ]);
       } else {
@@ -1080,7 +1240,7 @@ function AiResumeModal({ isOpen, onClose, currentCode = '', onApplyCode }) {
           {
             id: aiMsgId,
             sender: 'ai',
-            text: aiExplanation || `I understood "${text}". Tell me what specific section to change (e.g. 'Change font size to 10pt', 'Change location to New York', 'Add Docker to skills').`,
+            text: `${aiExplanation || `Tell me what specific change you'd like or paste your full resume text into the box below.`}${learnedNote}`,
             hasDiff: false,
           }
         ]);
@@ -1107,7 +1267,7 @@ function AiResumeModal({ isOpen, onClose, currentCode = '', onApplyCode }) {
     }
   };
 
-  // User accepts the proposed code
+  // User accepts the proposed code manually (when Auto-Apply is off)
   const handleAcceptDiff = (proposedCode) => {
     if (onApplyCode && proposedCode) {
       onApplyCode(proposedCode);
@@ -1116,7 +1276,23 @@ function AiResumeModal({ isOpen, onClose, currentCode = '', onApplyCode }) {
         {
           id: 'acc-' + Date.now(),
           sender: 'ai',
-          text: 'Changes completed.',
+          text: 'Changes applied and PDF recompiled.',
+          hasDiff: false,
+        }
+      ]);
+    }
+  };
+
+  // User reverts an auto-applied change back to previous code
+  const handleRevertDiff = (previousCode) => {
+    if (onApplyCode && previousCode) {
+      onApplyCode(previousCode);
+      setChatHistory(prev => [
+        ...prev,
+        {
+          id: 'rev-' + Date.now(),
+          sender: 'ai',
+          text: 'Reverted main.tex and PDF preview to the previous version.',
           hasDiff: false,
         }
       ]);
@@ -1147,15 +1323,23 @@ function AiResumeModal({ isOpen, onClose, currentCode = '', onApplyCode }) {
         : SOFTWARE_ENGINEER_TEMPLATE;
 
       let modifiedCode = baseCode;
+      const jdInstruction = `Tailor my resume for this Job Description:\n${jdText}`;
       const activeKey = apiKey || DEFAULT_API_KEY;
       try {
-        const result = await callGeminiApi(activeKey, baseCode, `Tailor my resume for this Job Description:\n${jdText}`);
-        if (result.isCodeUpdate && result.newCode) {
-          modifiedCode = result.newCode;
+        const backendRes = await api.ai.chat([], baseCode, jdInstruction);
+        if (backendRes?.isCodeUpdate && backendRes.newCode) {
+          modifiedCode = backendRes.newCode;
         }
       } catch {
-        const localRes = generateModifiedCode(baseCode, jdText, 'tailor jd');
-        modifiedCode = localRes.newCode;
+        try {
+          const result = await callGeminiApi(activeKey, baseCode, jdInstruction);
+          if (result.isCodeUpdate && result.newCode) {
+            modifiedCode = result.newCode;
+          }
+        } catch {
+          const localRes = generateModifiedCode(baseCode, jdText, 'tailor jd');
+          modifiedCode = localRes.newCode;
+        }
       }
 
       // Dynamically extract keywords from the Job Description
@@ -1171,6 +1355,10 @@ function AiResumeModal({ isOpen, onClose, currentCode = '', onApplyCode }) {
       if (!matched.length) matched.push('Python', 'Node.js', 'REST APIs', 'Cloud Architecture');
       const missing = foundInJd.slice(5, 9);
       if (!missing.length) missing.push('CI/CD Pipelines', 'Performance Optimization', 'Microservices');
+
+      if (autoApplyAndRecompile && onApplyCode && modifiedCode && modifiedCode !== baseCode) {
+        onApplyCode(modifiedCode);
+      }
 
       setJdMatchScore({
         before: 68,
@@ -1188,111 +1376,173 @@ function AiResumeModal({ isOpen, onClose, currentCode = '', onApplyCode }) {
   if (!isOpen) return null;
 
   return (
-    <div className="ai-drawer-overlay" onClick={onClose}>
-      <div className="ai-drawer-container" onClick={e => e.stopPropagation()}>
-        {/* Top Header */}
-        <div className="ai-drawer-header">
-          <div className="ai-header-left">
-            <span className="ai-sparkle-glow-badge">Code Editor AI</span>
-            <span className="ai-header-title">Resume Assistant</span>
-            
-            {/* Active Running Tasks Pill (Antigravity-style) */}
-            {isProcessing && processingMode === 'code' && (
-              <div
-                className="antigravity-tasks-pill clickable"
-                onClick={handleStopProcess}
-                title="Process running — Click to Stop"
-              >
-                <span className="task-pulse-ring"></span>
-                <span>2 tasks running</span>
-                <span className="header-stop-tag">■ Stop</span>
+    <div className="ai-drawer-overlay" onClick={() => setShowToolsMenu(false)}>
+      <div className="ai-drawer-container left-docked" onClick={e => e.stopPropagation()}>
+        {/* Compact Slim Header with Icon Actions & Tools Dropdown */}
+        {(() => {
+          const cfg = layoutMetrics || extractLatexLayoutConfig(currentCode);
+          const pagesCount = layoutMetrics?.pageCount || 1;
+          const isOver = Boolean(layoutMetrics?.isOverflowing);
+          return (
+            <div className="ai-drawer-header compact">
+              <div className="ai-header-left">
+                <span className="ai-sparkle-glow-badge compact">AI</span>
+                <span className="ai-header-title compact">Resume Assistant</span>
+                <span
+                  className={`telemetry-badge compact ${isOver ? 'warn' : 'ok'}`}
+                  title={`${cfg.fontSizePt}pt • ${cfg.paperSize === 'letterpaper' ? 'Letter' : 'A4'} • Margins ${cfg.margins?.topIn}in/${cfg.margins?.leftIn}in${recentChanges ? ` | Edits: ${recentChanges}` : ''}`}
+                >
+                  {isOver ? `Overflow ${pagesCount}p` : `${pagesCount}p Fit`}
+                </span>
+                {isProcessing && processingMode === 'code' && (
+                  <button
+                    type="button"
+                    className="antigravity-tasks-pill clickable compact"
+                    onClick={handleStopProcess}
+                    title="Process running — Click to Stop"
+                  >
+                    <span className="task-pulse-ring"></span>
+                    <span>■ Stop</span>
+                  </button>
+                )}
               </div>
-            )}
 
-            {/* API Key Status Pill */}
-            <button
-              className={`api-key-status-pill ${apiKey ? 'has-key' : 'no-key'}`}
-              onClick={() => {
-                setTempApiKey(apiKey);
-                setShowApiKeyModal(true);
-              }}
-              title="Configure API Key"
-            >
-              <span className="api-dot">{apiKey ? '●' : '○'}</span>
-              <span>{apiKey ? 'API: Active' : 'Set API Key'}</span>
-            </button>
+              <div className="ai-header-right-icons">
+                {/* Small Icon: Upload Resume (PDF / DOCX / TXT) */}
+                <button
+                  type="button"
+                  className="ai-icon-btn"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={isProcessing}
+                  title="Upload Resume (PDF, Word .docx, TXT)"
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                    <polyline points="17 8 12 3 7 8" />
+                    <line x1="12" y1="3" x2="12" y2="15" />
+                  </svg>
+                </button>
+                <input
+                  type="file"
+                  ref={fileInputRef}
+                  style={{ display: 'none' }}
+                  accept=".pdf,.docx,.doc,.txt,.tex,.md"
+                  onChange={handleFileUpload}
+                />
 
-            {/* Upload Resume Button in Header */}
-            <button
-              className="ai-upload-resume-btn"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={isProcessing}
-              title="Upload your existing resume (PDF / Word / TXT) to auto-populate template"
-            >
-              <span className="upload-icon">📄</span>
-              <span>Upload Resume</span>
-            </button>
-            <input
-              type="file"
-              ref={fileInputRef}
-              style={{ display: 'none' }}
-              accept=".pdf,.docx,.doc,.txt,.tex,.md"
-              onChange={handleFileUpload}
-            />
-          </div>
-          <button className="ai-drawer-close-btn" onClick={onClose} title="Close Assistant">×</button>
-        </div>
+                {/* Small Icon Toggle: Switch Chat / JD Tailor */}
+                <button
+                  type="button"
+                  className={`ai-icon-btn ${activeTab === 'jd' ? 'active' : ''}`}
+                  onClick={() => setActiveTab(activeTab === 'chat' ? 'jd' : 'chat')}
+                  title={activeTab === 'chat' ? 'Switch to Job Description Tailor' : 'Switch back to AI Chat'}
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <circle cx="12" cy="12" r="10" />
+                    <circle cx="12" cy="12" r="6" />
+                    <circle cx="12" cy="12" r="2" />
+                  </svg>
+                </button>
 
-        {/* Tab Navigation */}
-        <div className="ai-drawer-tabs">
-          <button
-            className={`ai-tab-btn ${activeTab === 'chat' ? 'active' : ''}`}
-            onClick={() => setActiveTab('chat')}
-          >
-            Chat & Code Updates
-          </button>
-          <button
-            className={`ai-tab-btn ${activeTab === 'jd' ? 'active' : ''}`}
-            onClick={() => setActiveTab('jd')}
-          >
-            Job Description Tailor
-          </button>
-        </div>
+                {/* Dropdown Menu: Layout, Auto-Apply, API Key */}
+                <div className="ai-tools-dropdown-wrap">
+                  <button
+                    type="button"
+                    className={`ai-icon-btn dropdown-trigger ${showToolsMenu ? 'active' : ''}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setShowToolsMenu(v => !v);
+                    }}
+                    title="Layout & AI Settings"
+                  >
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <circle cx="12" cy="12" r="3" />
+                      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+                    </svg>
+                    <span className="dropdown-caret">▾</span>
+                  </button>
 
-        {/* Tab 1: Clean Chat */}
-        {activeTab === 'chat' && (
-          <div className="ai-chat-content-panel">
-            {/* Interactive Resume Upload Quick Banner */}
-            <div
-              className={`resume-upload-quick-card ${isDragging ? 'dragging' : ''}`}
-              onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }}
-              onDragLeave={() => setIsDragging(false)}
-              onDrop={(e) => {
-                e.preventDefault();
-                setIsDragging(false);
-                if (e.dataTransfer.files?.[0]) {
-                  handleFileUpload({ target: { files: e.dataTransfer.files } });
-                }
-              }}
-            >
-              <div className="upload-quick-left">
-                <div className="upload-quick-icon">📄</div>
-                <div className="upload-quick-body">
-                  <div className="upload-quick-title">Start from your existing resume</div>
-                  <div className="upload-quick-desc">
-                    Upload a PDF, Word doc (.docx), or TXT resume — AI extracts your real information and maps it into this LaTeX template.
-                  </div>
+                  {showToolsMenu && (
+                    <div className="ai-tools-dropdown-menu" onClick={e => e.stopPropagation()}>
+                      <div className="dropdown-meta-info">
+                        {cfg.fontSizePt}pt • {cfg.paperSize === 'letterpaper' ? 'Letter' : 'A4'} • Margins {cfg.margins?.topIn}in/{cfg.margins?.leftIn}in
+                      </div>
+                      <button
+                        type="button"
+                        className="dropdown-item"
+                        onClick={() => {
+                          setShowToolsMenu(false);
+                          setActiveTab('chat');
+                          handleSendMessage('Change the layout to fit cleanly on 1 page without overflow');
+                        }}
+                        disabled={isProcessing}
+                      >
+                        Fit onto 1 Page
+                      </button>
+                      <button
+                        type="button"
+                        className="dropdown-item"
+                        onClick={() => {
+                          setShowToolsMenu(false);
+                          setActiveTab('chat');
+                          handleSendMessage('Tighten margins and spacing slightly');
+                        }}
+                        disabled={isProcessing}
+                      >
+                        Tighten Margins & Spacing
+                      </button>
+                      <button
+                        type="button"
+                        className="dropdown-item"
+                        onClick={() => setAutoApplyAndRecompile(v => !v)}
+                      >
+                        Auto-Apply & Recompile: <strong>{autoApplyAndRecompile ? 'ON' : 'OFF'}</strong>
+                      </button>
+                      <button
+                        type="button"
+                        className="dropdown-item"
+                        onClick={() => {
+                          setShowToolsMenu(false);
+                          setActiveTab(activeTab === 'chat' ? 'jd' : 'chat');
+                        }}
+                      >
+                        {activeTab === 'chat' ? 'Open Job Description Tailor' : 'Back to Chat & Code Updates'}
+                      </button>
+                      <button
+                        type="button"
+                        className="dropdown-item"
+                        onClick={() => {
+                          setShowToolsMenu(false);
+                          setTempApiKey(apiKey);
+                          setShowApiKeyModal(true);
+                        }}
+                      >
+                        API Key ({apiKey ? 'Active' : 'Not Set'})
+                      </button>
+                    </div>
+                  )}
                 </div>
+
+                <button className="ai-drawer-close-btn compact" onClick={onClose} title="Close Assistant">×</button>
               </div>
-              <button
-                type="button"
-                className="upload-quick-action-btn"
-                onClick={() => fileInputRef.current?.click()}
-                disabled={isProcessing}
-              >
-                Select File
-              </button>
             </div>
+          );
+        })()}
+
+        {/* Tab 1: Maximized Chat & Drag-Drop Resume Area */}
+        {activeTab === 'chat' && (
+          <div
+            className={`ai-chat-content-panel ${isDragging ? 'dragging-panel' : ''}`}
+            onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }}
+            onDragLeave={() => setIsDragging(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setIsDragging(false);
+              if (e.dataTransfer.files?.[0]) {
+                handleFileUpload({ target: { files: e.dataTransfer.files } });
+              }
+            }}
+          >
 
             <div className="ai-messages-scroll-area">
               {chatHistory.map((msg) => (
@@ -1309,7 +1559,9 @@ function AiResumeModal({ isOpen, onClose, currentCode = '', onApplyCode }) {
                         <div className="preview-card-header">
                           <div className="preview-header-left">
                             <span className="preview-file-name">main.tex</span>
-                            <span className="preview-status-pill">Code Update Ready</span>
+                            <span className={`preview-status-pill ${msg.autoApplied ? 'applied' : ''}`}>
+                              {msg.autoApplied ? 'Applied & Recompiled' : 'Code Update Ready'}
+                            </span>
                           </div>
                           <button
                             className="preview-copy-btn"
@@ -1329,18 +1581,39 @@ function AiResumeModal({ isOpen, onClose, currentCode = '', onApplyCode }) {
                         </div>
 
                         <div className="preview-card-actions">
-                          <button
-                            className="accept-code-btn"
-                            onClick={() => handleAcceptDiff(msg.proposedCode)}
-                          >
-                            Accept & Apply to Code
-                          </button>
-                          <button
-                            className="discard-code-btn"
-                            onClick={handleDiscardDiff}
-                          >
-                            Discard
-                          </button>
+                          {msg.autoApplied ? (
+                            <>
+                              <button
+                                className="accept-code-btn"
+                                onClick={() => handleAcceptDiff(msg.proposedCode)}
+                              >
+                                Re-Apply & Recompile
+                              </button>
+                              {msg.previousCode && (
+                                <button
+                                  className="discard-code-btn"
+                                  onClick={() => handleRevertDiff(msg.previousCode)}
+                                >
+                                  Revert Change
+                                </button>
+                              )}
+                            </>
+                          ) : (
+                            <>
+                              <button
+                                className="accept-code-btn"
+                                onClick={() => handleAcceptDiff(msg.proposedCode)}
+                              >
+                                Accept & Apply to Code
+                              </button>
+                              <button
+                                className="discard-code-btn"
+                                onClick={handleDiscardDiff}
+                              >
+                                Discard
+                              </button>
+                            </>
+                          )}
                         </div>
                       </div>
                     )}
@@ -1430,14 +1703,21 @@ function AiResumeModal({ isOpen, onClose, currentCode = '', onApplyCode }) {
               <div ref={messagesEndRef} />
             </div>
 
-            {/* Chat Input Bar */}
+            {/* Roomy Copy/Paste Multi-line Chat Input Bar */}
             <div className="ai-chat-input-bar">
-              <input
-                type="text"
-                placeholder="Describe any resume edit (e.g. 'Add AWS to skills', 'Improve summary metrics')..."
+              <textarea
+                ref={chatInputRef}
+                rows={3}
+                className="ai-chat-textarea"
+                placeholder="Paste your full resume details here OR describe edits (Enter to send, Shift+Enter for new line)..."
                 value={inputMessage}
                 onChange={e => setInputMessage(e.target.value)}
-                onKeyDown={e => e.key === 'Enter' && handleSendMessage()}
+                onKeyDown={e => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    handleSendMessage();
+                  }
+                }}
                 disabled={isProcessing}
               />
               <button
@@ -1445,7 +1725,7 @@ function AiResumeModal({ isOpen, onClose, currentCode = '', onApplyCode }) {
                 className={`ai-send-btn ${isProcessing ? 'stop-process-btn' : ''}`}
                 onClick={isProcessing ? handleStopProcess : () => handleSendMessage()}
                 disabled={!isProcessing && !inputMessage.trim()}
-                title={isProcessing ? "Click to stop process" : "Send instruction"}
+                title={isProcessing ? "Click to stop process" : "Send resume details or edit instruction"}
               >
                 {isProcessing ? (
                   <>

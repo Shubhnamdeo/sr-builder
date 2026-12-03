@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useProjects } from '../../contexts/ProjectContext.jsx';
 import MenuBar from '../../components/MenuBar/MenuBar.jsx';
@@ -6,6 +6,11 @@ import EditorToolbar from '../../components/EditorToolbar/EditorToolbar.jsx';
 import CodeEditor from '../../components/CodeEditor/CodeEditor.jsx';
 import PdfPreview from '../../components/PdfPreview/PdfPreview.jsx';
 import AiResumeModal from '../../components/AiResumeModal/AiResumeModal.jsx';
+import {
+  extractLatexLayoutConfig,
+  buildLayoutMetrics,
+  summarizeEditorChanges,
+} from '../../utils/latexLayout.js';
 import './EditorPage.css';
 
 function EditorPage() {
@@ -15,6 +20,8 @@ function EditorPage() {
   const [project, setProject] = useState(null);
   const [content, setContent] = useState('');
   const [pages, setPages] = useState([]);
+  const [layoutConfig, setLayoutConfig] = useState(() => extractLatexLayoutConfig(''));
+  const [layoutMetrics, setLayoutMetrics] = useState(null);
   const [layout, setLayout] = useState('split'); // 'split', 'editor', 'pdf'
   const [isCompiling, setIsCompiling] = useState(false);
   const [compileError, setCompileError] = useState(null);
@@ -29,15 +36,18 @@ function EditorPage() {
   const editorRef = useRef(null);
   const containerRef = useRef(null);
   const saveTimeoutRef = useRef(null);
+  const baselineCodeRef = useRef('');
 
-  // Compile LaTeX code into paginated A4 PDF sheets
+  // Compile LaTeX code into paginated A4 PDF sheets with real preamble geometry metrics
   const compileToPdf = useCallback((codeContent) => {
     setIsCompiling(true);
     setCompileError(null);
 
     try {
-      const generatedPages = compileLatexToPaginatedPdf(codeContent);
-      setPages(generatedPages);
+      const compiled = compileLatexToPaginatedPdf(codeContent);
+      setPages(compiled.pages);
+      setLayoutConfig(compiled.layoutConfig);
+      setLayoutMetrics(compiled.layoutMetrics);
     } catch (err) {
       setCompileError(err.message || 'Compilation error');
     } finally {
@@ -55,9 +65,14 @@ function EditorPage() {
     }
     setProject(proj);
     const initialCode = proj.content || '';
+    baselineCodeRef.current = initialCode;
     setContent(initialCode);
     compileToPdf(initialCode);
   }, [projectId]);
+
+  const recentChanges = useMemo(() => {
+    return summarizeEditorChanges(baselineCodeRef.current, content);
+  }, [content]);
 
   const handleContentChange = useCallback((newContent) => {
     setContent(newContent);
@@ -167,7 +182,10 @@ function EditorPage() {
         isOpen={showAiAssistant}
         onClose={() => setShowAiAssistant(false)}
         currentCode={content}
+        layoutMetrics={layoutMetrics}
+        recentChanges={recentChanges}
         onApplyCode={(newCode) => {
+          baselineCodeRef.current = newCode;
           handleContentChange(newCode);
           compileToPdf(newCode);
         }}
@@ -268,6 +286,7 @@ function EditorPage() {
             >
               <PdfPreview
                 pages={pages}
+                layoutConfig={layoutConfig}
                 isEmpty={!content || !content.trim()}
                 isCompiling={isCompiling}
                 error={compileError}
@@ -295,10 +314,15 @@ function EditorPage() {
   );
 }
 
-// True-to-LaTeX Compiler matching Overleaf Output Standards & Jake's Resume
+// True-to-LaTeX Compiler matching Overleaf Output Standards & Geometry Preambles
 function compileLatexToPaginatedPdf(code) {
+  const layoutConfig = extractLatexLayoutConfig(code || '');
   if (!code || !code.trim()) {
-    return [];
+    return {
+      pages: [],
+      layoutConfig,
+      layoutMetrics: buildLayoutMetrics(layoutConfig, [], 0),
+    };
   }
 
   let text = code;
@@ -315,15 +339,87 @@ function compileLatexToPaginatedPdf(code) {
       .replace(/<\/?[a-zA-Z0-9]+[^>]*>/gi, ' ');
   }
 
-  // 3. Pre-process Jake's Resume & LaTeX custom macros
-  text = text.replace(/\\resumeSubheading\{([^{}]*)\}\{([^{}]*)\}\{([^{}]*)\}\{([^{}]*)\}/g,
-    '<div class="latex-line-split"><span class="split-left"><strong>$1</strong> &emsp; <em>$3</em></span><span class="split-right">$2 &emsp; <em>$4</em></span></div>');
+  // 3. Pre-process Jake's Resume & LaTeX custom macros using balanced-brace parsing
+  const replaceBalancedMacro = (source, macroName, argCount, replacer) => {
+    const token = `\\${macroName}`;
+    let result = '';
+    let i = 0;
 
-  text = text.replace(/\\resumeProjectHeading\{([^{}]*)\}\{([^{}]*)\}/g,
-    '<div class="latex-line-split"><span class="split-left"><strong>$1</strong></span><span class="split-right"><em>$2</em></span></div>');
+    while (i < source.length) {
+      const idx = source.indexOf(token, i);
+      if (idx === -1) {
+        result += source.slice(i);
+        break;
+      }
 
-  text = text.replace(/\\resumeItem\{([^{}]*)\}/g,
-    '<li><span class="bullet-dash">–</span><span class="item-text">$1</span></li>');
+      // Ensure whole macro name match (next char must not be ASCII letter)
+      const afterToken = idx + token.length;
+      if (afterToken < source.length && /[a-zA-Z]/.test(source[afterToken])) {
+        result += source.slice(i, afterToken);
+        i = afterToken;
+        continue;
+      }
+
+      result += source.slice(i, idx);
+
+      let cursor = afterToken;
+      const args = [];
+      let matchedAll = true;
+
+      for (let a = 0; a < argCount; a++) {
+        while (cursor < source.length && /\s/.test(source[cursor])) {
+          cursor++;
+        }
+        if (source[cursor] !== '{') {
+          matchedAll = false;
+          break;
+        }
+        cursor++; // skip opening '{'
+        let depth = 1;
+        const argStart = cursor;
+        while (cursor < source.length && depth > 0) {
+          const ch = source[cursor];
+          if (ch === '\\' && cursor + 1 < source.length) {
+            cursor += 2; // skip escaped char such as \{ or \}
+            continue;
+          }
+          if (ch === '{') depth++;
+          else if (ch === '}') depth--;
+          cursor++;
+        }
+        if (depth !== 0) {
+          matchedAll = false;
+          break;
+        }
+        args.push(source.slice(argStart, cursor - 1).trim());
+      }
+
+      if (matchedAll) {
+        result += replacer(...args);
+        i = cursor;
+      } else {
+        result += token;
+        i = afterToken;
+      }
+    }
+    return result;
+  };
+
+  text = replaceBalancedMacro(text, 'resumeSubheading', 4, (a1, a2, a3, a4) =>
+    `<div class="latex-line-split"><span class="split-left"><strong>${a1}</strong> &emsp; <em>${a3}</em></span><span class="split-right">${a2} &emsp; <em>${a4}</em></span></div>`
+  );
+
+  text = replaceBalancedMacro(text, 'resumeProjectHeading', 2, (a1, a2) =>
+    `<div class="latex-line-split"><span class="split-left"><strong>${a1}</strong></span><span class="split-right"><em>${a2}</em></span></div>`
+  );
+
+  text = replaceBalancedMacro(text, 'resumeItem', 1, (a1) =>
+    `<li><span class="bullet-dash">–</span><span class="item-text">${a1}</span></li>`
+  );
+
+  text = replaceBalancedMacro(text, 'resumeSubItem', 1, (a1) =>
+    `<li><span class="bullet-dash">◦</span><span class="item-text">${a1}</span></li>`
+  );
 
   text = text.replace(/\\resumeSubHeadingListStart/g, '<div class="latex-subheading-list">');
   text = text.replace(/\\resumeSubHeadingListEnd/g, '</div>');
@@ -496,8 +592,10 @@ function compileLatexToPaginatedPdf(code) {
   body = body.replace(/\\end\{itemize\}/g, '');
   body = body.replace(/\\begin\{enumerate\}(?:\[[^\]]*\])?/g, '');
   body = body.replace(/\\end\{enumerate\}/g, '');
+  body = body.replace(/\\resume(?:SubHeadingListStart|SubHeadingListEnd|ItemListStart|ItemListEnd)/g, '');
   body = body.replace(/\\today/g, new Date().toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }));
   body = body.replace(/\\[a-zA-Z]+\*?(?:\[[^\]]*\])?\{([^}]*)\}/g, '$1');
+  body = body.replace(/\\resume[a-zA-Z]*\b/g, '');
 
   // Handle explicit page breaks: \newpage, \pagebreak, \clearpage
   body = body.replace(/\\(?:newpage|pagebreak|clearpage)\b/g, '<div class="latex-page-break"></div>');
@@ -514,14 +612,14 @@ function compileLatexToPaginatedPdf(code) {
       }
       return `<p>${trimmedP}</p>`;
     }).join('\n');
-    return paginateBlocks([doc], isResumeStyle);
+    return paginateBlocks([doc], isResumeStyle, layoutConfig);
   }
 
-  return paginateBlocks(sectionBlocks, isResumeStyle);
+  return paginateBlocks(sectionBlocks, isResumeStyle, layoutConfig);
 }
 
-// A4 multi-page pagination supporting 1 to 5+ pages dynamically
-function paginateBlocks(rawBlocks, isResumeStyle = false) {
+// Dynamic A4/Letter multi-page pagination reacting to preamble margins, fontPt & spacing
+function paginateBlocks(rawBlocks, isResumeStyle = false, layoutConfig = extractLatexLayoutConfig('')) {
   // 1. Decompose blocks that contain explicit page breaks (\newpage)
   const blocks = [];
   for (const b of rawBlocks) {
@@ -538,16 +636,15 @@ function paginateBlocks(rawBlocks, isResumeStyle = false) {
     }
   }
 
-  // 2. Decompose oversized section blocks into atomic items so multi-page flow across 2-5 pages is seamless
+  // 2. Decompose oversized section blocks into atomic items so multi-page flow is seamless
   const atomicBlocks = [];
   for (const b of blocks) {
     if (b === '__FORCED_PAGE_BREAK__') {
       atomicBlocks.push(b);
       continue;
     }
-    const estimated = estimateCompactBlockHeight(b);
-    // If a section is large (> 480px) and contains multiple items or lists, break into atomic pieces
-    if (estimated > 480 && (b.includes('latex-line-split') || b.includes('latex-list') || b.includes('latex-nobullet-item'))) {
+    const estimated = estimateCompactBlockHeight(b, layoutConfig);
+    if (estimated > 420 && (b.includes('latex-line-split') || b.includes('latex-list') || b.includes('latex-nobullet-item'))) {
       const h2Match = b.match(/^(<h2[\s\S]*?<\/h2>)([\s\S]*)$/);
       if (h2Match) {
         atomicBlocks.push(h2Match[1]);
@@ -561,19 +658,27 @@ function paginateBlocks(rawBlocks, isResumeStyle = false) {
     atomicBlocks.push(b);
   }
 
-  // 3. If there is NO forced page break and total content fits on 1 page (~1010px capacity), keep it strictly single-page!
+  const pageCapacity = layoutConfig.usableCapacityPx || 1015;
   const hasForcedBreak = atomicBlocks.includes('__FORCED_PAGE_BREAK__');
-  const totalEstimated = atomicBlocks.reduce((acc, b) => b === '__FORCED_PAGE_BREAK__' ? acc + 1000 : acc + estimateCompactBlockHeight(b), 0);
-  
-  if (!hasForcedBreak && totalEstimated <= 1010) {
-    return [atomicBlocks.join('\n')];
+  const totalEstimated = atomicBlocks.reduce(
+    (acc, b) => (b === '__FORCED_PAGE_BREAK__' ? acc + pageCapacity : acc + estimateCompactBlockHeight(b, layoutConfig)),
+    0
+  );
+
+  // If no explicit page break and total estimated height fits inside dynamic page capacity, keep strictly 1 page
+  if (!hasForcedBreak && totalEstimated <= pageCapacity) {
+    const singlePages = [atomicBlocks.join('\n')];
+    return {
+      pages: singlePages,
+      layoutConfig,
+      layoutMetrics: buildLayoutMetrics(layoutConfig, singlePages, totalEstimated),
+    };
   }
 
-  // 4. Multi-page pagination (dynamically renders 2 pages, 3 pages, up to 5+ pages)
+  // Multi-page pagination (flows dynamically across 2..15 pages)
   const pages = [];
   let currentPageBlocks = [];
   let currentEstimatedHeight = 0;
-  const A4_PAGE_CAPACITY = 1015;
 
   for (let i = 0; i < atomicBlocks.length; i++) {
     const block = atomicBlocks[i].trim();
@@ -588,9 +693,9 @@ function paginateBlocks(rawBlocks, isResumeStyle = false) {
       continue;
     }
 
-    const blockHeight = estimateCompactBlockHeight(block);
+    const blockHeight = estimateCompactBlockHeight(block, layoutConfig);
 
-    if (currentEstimatedHeight + blockHeight > A4_PAGE_CAPACITY && currentPageBlocks.length > 0) {
+    if (currentEstimatedHeight + blockHeight > pageCapacity && currentPageBlocks.length > 0) {
       pages.push(currentPageBlocks.join('\n'));
       currentPageBlocks = [block];
       currentEstimatedHeight = blockHeight;
@@ -604,35 +709,43 @@ function paginateBlocks(rawBlocks, isResumeStyle = false) {
     pages.push(currentPageBlocks.join('\n'));
   }
 
-  return pages.length > 0 ? pages : [''];
+  const finalPages = pages.length > 0 ? pages : [''];
+  return {
+    pages: finalPages,
+    layoutConfig,
+    layoutMetrics: buildLayoutMetrics(layoutConfig, finalPages, totalEstimated),
+  };
 }
 
-function estimateCompactBlockHeight(html) {
+function estimateCompactBlockHeight(html, layoutConfig = extractLatexLayoutConfig('')) {
   if (!html || !html.trim()) return 0;
-  
-  let height = 4;
-  if (html.includes('<h2')) height += 20;
-  if (html.includes('latex-resume-header')) height += 44;
-  
-  // Tabular or line split rows
-  const splitCount = (html.match(/latex-line-split/g) || []).length;
-  height += splitCount * 14.5;
 
-  // List items: calculate height based on actual line wrap of item text
+  const fontScale = layoutConfig.fontScale || 1;
+  const lineH = 14.0 * fontScale;
+  const itemGap = Math.max(0.5, layoutConfig.itemSepPt ?? 1.5);
+  const secExtra = ((layoutConfig.secBeforePt ?? 7) + (layoutConfig.secAfterPt ?? 4)) * 0.9;
+  const sideBonusChars = Math.round(((1.0 - ((layoutConfig.margins?.leftIn ?? 0.5) + (layoutConfig.margins?.rightIn ?? 0.5))) / 0.1) * 10);
+  const charsPerLine = Math.max(92, Math.round((115 + sideBonusChars) / fontScale));
+
+  let height = 3;
+  if (html.includes('<h2')) height += 14 * fontScale + secExtra;
+  if (html.includes('latex-resume-header')) height += 42 * fontScale;
+
+  const splitCount = (html.match(/latex-line-split/g) || []).length;
+  height += splitCount * (14.2 * fontScale);
+
   const liMatches = html.match(/<li[\s\S]*?<\/li>/g);
   if (liMatches) {
     for (const li of liMatches) {
       const text = li.replace(/<[^>]*>/g, '').trim();
-      // ~115 characters fit per line in standard A4 margins
-      const lines = Math.max(1, Math.ceil(text.length / 115));
-      height += lines * 14.2;
+      const lines = Math.max(1, Math.ceil(text.length / charsPerLine));
+      height += lines * lineH + itemGap;
     }
   } else {
-    // Other paragraphs or plain text
     const plainText = html.replace(/<[^>]*>/g, '').trim();
     if (plainText) {
-      const lines = Math.max(1, Math.ceil(plainText.length / 115));
-      height += lines * 14.2;
+      const lines = Math.max(1, Math.ceil(plainText.length / charsPerLine));
+      height += lines * lineH;
     }
   }
 

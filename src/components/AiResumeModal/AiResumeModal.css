@@ -5,61 +5,164 @@
 .ai-drawer-overlay {
   position: fixed;
   inset: 0;
-  background-color: rgba(3, 7, 18, 0.45);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  background-color: transparent;
   display: flex;
-  align-items: center;
-  justify-content: center;
+  align-items: stretch;
+  justify-content: flex-start;
+  pointer-events: none;
   z-index: 2000;
-  animation: aiModalFadeIn 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .ai-drawer-container {
-  background: rgba(23, 25, 29, 0.94);
-  backdrop-filter: blur(24px) saturate(190%);
-  -webkit-backdrop-filter: blur(24px) saturate(190%);
-  border: 1px solid rgba(212, 188, 200, 0.25);
-  border-radius: 14px;
-  width: 800px;
-  max-width: 95vw;
-  height: 85vh;
-  max-height: 800px;
+  pointer-events: auto;
+  background: rgba(17, 20, 26, 0.96);
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  border-right: 1px solid rgba(212, 188, 200, 0.25);
+  border-radius: 0 12px 12px 0;
+  width: 48vw;
+  min-width: 380px;
+  max-width: 620px;
+  height: 100vh;
+  max-height: 100vh;
   display: flex;
   flex-direction: column;
-  box-shadow: 0 30px 75px rgba(0, 0, 0, 0.75), 0 0 45px rgba(212, 188, 200, 0.15);
+  box-shadow: 12px 0 40px rgba(0, 0, 0, 0.65);
   color: #f1f5f9;
   overflow: hidden;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-  animation: aiModalSlideUp 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+  animation: aiDrawerSlideLeft 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-@keyframes aiModalFadeIn {
-  from { opacity: 0; }
-  to { opacity: 1; }
+@keyframes aiDrawerSlideLeft {
+  from { transform: translateX(-24px); opacity: 0; }
+  to { transform: translateX(0); opacity: 1; }
 }
 
-@keyframes aiModalSlideUp {
-  from { transform: translateY(18px) scale(0.98); opacity: 0; }
-  to { transform: translateY(0) scale(1); opacity: 1; }
-}
-
-/* Header */
+/* Slim Header */
 .ai-drawer-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 14px 20px;
-  background: rgba(31, 34, 40, 0.75);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  padding: 10px 14px;
+  background: rgba(26, 29, 36, 0.9);
   border-bottom: 1px solid rgba(212, 188, 200, 0.15);
+  position: relative;
+  z-index: 20;
 }
 
 .ai-header-left {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ai-sparkle-glow-badge.compact {
+  background: linear-gradient(135deg, #D4BCC8, #B599A9);
+  color: #17191D;
+  padding: 2px 8px;
+  border-radius: 10px;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.ai-header-title.compact {
+  font-size: 14px;
+  font-weight: 700;
+  color: #ffffff;
+  white-space: nowrap;
+}
+
+.ai-header-right-icons {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ai-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 28px;
+  min-width: 28px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(30, 41, 59, 0.55);
+  color: #cbd5e1;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.ai-icon-btn:hover:not(:disabled),
+.ai-icon-btn.active {
+  background: rgba(212, 188, 200, 0.2);
+  border-color: rgba(212, 188, 200, 0.45);
+  color: #ffffff;
+}
+
+.ai-icon-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.dropdown-caret {
+  font-size: 10px;
+  line-height: 1;
+}
+
+.ai-tools-dropdown-wrap {
+  position: relative;
+}
+
+.ai-tools-dropdown-menu {
+  position: absolute;
+  top: 34px;
+  right: 0;
+  width: 235px;
+  background: #17191D;
+  border: 1px solid rgba(212, 188, 200, 0.3);
+  border-radius: 8px;
+  padding: 6px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.75);
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dropdown-meta-info {
+  font-size: 11px;
+  color: #94a3b8;
+  padding: 6px 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  margin-bottom: 4px;
+}
+
+.dropdown-item {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: none;
+  color: #e2e8f0;
+  font-size: 12.5px;
+  padding: 7px 10px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: background 0.12s;
+}
+
+.dropdown-item:hover:not(:disabled) {
+  background: rgba(212, 188, 200, 0.15);
+  color: #ffffff;
+}
+
+.ai-chat-content-panel.dragging-panel {
+  outline: 2px dashed #D4BCC8;
+  outline-offset: -6px;
+  background: rgba(212, 188, 200, 0.06);
 }
 
 .ai-sparkle-glow-badge {
@@ -136,7 +239,7 @@
   display: flex;
   flex-direction: column;
   flex: 1;
-  height: calc(100% - 95px);
+  min-height: 0;
   overflow: hidden;
   background: transparent;
 }
@@ -390,7 +493,7 @@
 /* Chat Input Bar */
 .ai-chat-input-bar {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   gap: 10px;
   padding: 14px 20px;
   background: rgba(15, 22, 38, 0.55);
@@ -399,26 +502,29 @@
   border-top: 1px solid rgba(255, 255, 255, 0.08);
 }
 
-.ai-chat-input-bar input {
+.ai-chat-input-bar input,
+.ai-chat-input-bar textarea.ai-chat-textarea {
   flex: 1;
-  background: rgba(30, 41, 59, 0.5);
+  background: rgba(30, 41, 59, 0.55);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 6px;
-  padding: 10px 14px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 8px;
+  padding: 12px 14px;
   color: #ffffff;
   font-size: 13.5px;
+  font-family: inherit;
+  line-height: 1.45;
   outline: none;
+  resize: vertical;
+  min-height: 92px;
+  max-height: 240px;
+  overflow-y: auto;
   transition: border-color 0.15s;
 }
 
-.ai-chat-input-bar input:focus {
-  border-color: #6366f1;
-  box-shadow: 0 0 8px rgba(99, 102, 241, 0.35);
-}
-
-.ai-chat-input-bar input:focus {
+.ai-chat-input-bar input:focus,
+.ai-chat-input-bar textarea.ai-chat-textarea:focus {
   border-color: #6366f1;
   box-shadow: 0 0 8px rgba(99, 102, 241, 0.35);
 }
@@ -1283,4 +1389,110 @@
     transform: scale(1.1);
     opacity: 1;
   }
+}
+
+/* ========================================================
+   CONNECTED EDITOR-PREVIEW LAYOUT TELEMETRY BAR
+   ======================================================== */
+.ai-layout-telemetry-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  margin: 10px 20px 0 20px;
+  border-radius: 8px;
+  background: rgba(15, 22, 38, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  flex-wrap: wrap;
+}
+
+.ai-layout-telemetry-bar.is-overflow {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.08);
+}
+
+.ai-layout-telemetry-bar.is-fit {
+  border-color: rgba(34, 197, 94, 0.35);
+}
+
+.telemetry-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.telemetry-badge {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.telemetry-badge.ok {
+  background: rgba(34, 197, 94, 0.18);
+  color: #4ade80;
+  border: 1px solid rgba(34, 197, 94, 0.35);
+}
+
+.telemetry-badge.warn {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+}
+
+.telemetry-meta {
+  font-size: 11.5px;
+  color: #cbd5e1;
+}
+
+.telemetry-changes {
+  font-size: 11px;
+  color: #D4BCC8;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.telemetry-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.telemetry-quick-btn {
+  background: rgba(99, 102, 241, 0.22);
+  border: 1px solid rgba(99, 102, 241, 0.45);
+  color: #e0e7ff;
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.telemetry-quick-btn.secondary {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.15);
+  color: #cbd5e1;
+}
+
+.telemetry-quick-btn:hover:not(:disabled) {
+  background: rgba(99, 102, 241, 0.4);
+  color: #ffffff;
+}
+
+.telemetry-quick-btn.auto-on {
+  background: rgba(34, 197, 94, 0.16);
+  border-color: rgba(34, 197, 94, 0.45);
+  color: #4ade80;
+}
+
+.preview-status-pill.applied {
+  background: rgba(34, 197, 94, 0.18);
+  border-color: rgba(34, 197, 94, 0.4);
+  color: #4ade80;
 }
