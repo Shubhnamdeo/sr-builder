@@ -626,16 +626,18 @@ ${role} (${duration}) \\\\
 function getResumeSummary(latexCode = '') {
   if (!latexCode) return 'No resume code loaded yet.';
 
-  const nameMatch = latexCode.match(/\\textbf\{\\Large\s*\\scshape\s*([^}]+)\}/i) ||
-                    latexCode.match(/\\textbf\{\\Huge\s*\\scshape\s*([^}]+)\}/i) ||
-                    latexCode.match(/\\textbf\{([A-Z][a-zA-Z\s.-]+)\}/i);
-  const name = nameMatch ? nameMatch[1].trim() : 'Not detected';
+  const centerBlock = latexCode.match(/\\begin\{center\}([\s\S]*?)\\end\{center\}/i)?.[1] || '';
+  const nameMatch = centerBlock.match(/\\textbf\{\\(?:Large|LARGE|Huge)\s*(?:\\scshape\s*)?([^}]+)\}/i) ||
+                    centerBlock.match(/\{\\(?:Large|LARGE|Huge)\s*\\textbf\{([^}]+)\}\}/i) ||
+                    centerBlock.match(/\\textbf\{([^}]+)\}/i) ||
+                    latexCode.match(/\\textbf\{\\(?:Large|LARGE|Huge)\s*\\scshape\s*([^}]+)\}/i);
+  const name = nameMatch ? nameMatch[1].replace(/\\[a-zA-Z]+\s*/g, '').trim() : 'Not detected';
 
   const emailMatch = latexCode.match(/\\href\{mailto:([^}]+)\}/i);
   const email = emailMatch ? emailMatch[1].trim() : 'Not specified';
 
-  const phoneMatch = latexCode.match(/(?:\+?\d[\d\s().-]{7,}\d)/);
-  const phone = phoneMatch ? phoneMatch[0].trim() : 'Not specified';
+  const phoneCandidates = latexCode.match(/(?:\+?\d[\d\s().-]{7,}\d)/g) || [];
+  const phone = phoneCandidates.find(p => !p.includes('--') && p.replace(/\D/g, '').length >= 7)?.trim() || 'Not specified';
 
   const locMatch = latexCode.match(/\\begin\{center\}[\s\S]*?\\\\\s*(?:\\vspace\{[^}]*\}\s*)?([A-Za-z\s.-]+,\s*[A-Za-z\s.-]+)(?:\s*\$\|\$)/i);
   const location = locMatch ? locMatch[1].trim() : 'Not specified';
@@ -1028,9 +1030,11 @@ function AiResumeModal({ isOpen, onClose, currentCode = '', layoutMetrics = null
     setChatHistory(newChat);
     setInputMessage('');
 
-    // 1. Instant handling for "list the info / show details / check resume content"
+    // 1. Instant handling ONLY for short direct inspection queries (never intercept resume pastes or edit requests)
     const isListInfoQuery =
-      (lower.includes('list') || lower.includes('show') || lower.includes('what') || lower.includes('check') || lower.includes('give me')) &&
+      !looksLikeResumeDump(trimmed) &&
+      trimmed.length < 140 &&
+      /^(?:list|show|what(?:'s| is)?|check|give me)\b/i.test(trimmed) &&
       (lower.includes('info') || lower.includes('infromation') || lower.includes('information') || lower.includes('detail') || lower.includes('data') || lower.includes('content') || lower.includes('resume') || lower.includes('profile'));
 
     if (isListInfoQuery) {

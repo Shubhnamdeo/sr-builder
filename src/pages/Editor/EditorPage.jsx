@@ -406,7 +406,7 @@ function compileLatexToPaginatedPdf(code) {
   };
 
   text = replaceBalancedMacro(text, 'resumeSubheading', 4, (a1, a2, a3, a4) =>
-    `<div class="latex-line-split"><span class="split-left"><strong>${a1}</strong> &emsp; <em>${a3}</em></span><span class="split-right">${a2} &emsp; <em>${a4}</em></span></div>`
+    `<div class="latex-subheading-item"><div class="latex-line-split"><span class="split-left"><strong>${a1}</strong></span><span class="split-right">${a2}</span></div>${(a3 || a4) ? `<div class="latex-line-split latex-subrow"><span class="split-left"><em>${a3}</em></span><span class="split-right"><em>${a4}</em></span></div>` : ''}</div>`
   );
 
   text = replaceBalancedMacro(text, 'resumeProjectHeading', 2, (a1, a2) =>
@@ -414,7 +414,7 @@ function compileLatexToPaginatedPdf(code) {
   );
 
   text = replaceBalancedMacro(text, 'resumeItem', 1, (a1) =>
-    `<li><span class="bullet-dash">–</span><span class="item-text">${a1}</span></li>`
+    `<li><span class="bullet-dash">&bull;</span><span class="item-text">${a1}</span></li>`
   );
 
   text = replaceBalancedMacro(text, 'resumeSubItem', 1, (a1) =>

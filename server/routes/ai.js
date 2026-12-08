@@ -415,27 +415,26 @@ ${activeBaseCode}
 \`\`\`
 
 Strict Guidelines:
-1. Extract authentic candidate information from the uploaded resume:
+1. Extract authentic candidate information verbatim and completely from the uploaded resume:
    - Full Name
    - Address / Location:
      * Search carefully for Address, City, State, Country, or Postal Location in the uploaded resume.
      * In the LaTeX header, REPLACE the placeholder location (e.g. "San Francisco, CA") with the candidate's real location.
      * If NO address or location is found in the resume, REMOVE "San Francisco, CA $|$" completely from the LaTeX header. Never retain fake or placeholder addresses.
    - Contact Info (Email, Phone, LinkedIn, GitHub, Portfolio)
-   - Professional Summary (synthesize or use their summary, keeping it high-impact and 2-3 lines)
-   - Work Experience (Job titles, company names, dates, locations, and bullet points)
-   - Education (Degree, major, university, dates, GPA if mentioned)
-   - Technical Skills (categorized into Languages, Frameworks/Developer Tools, Libraries, etc.)
-   - Projects (if present in the uploaded text)
-2. Map their details directly into the existing template macros:
-   - \\resumeSubheading, \\resumeProjectHeading, \\resumeItem, \\resumeSubHeadingListStart, \\resumeSubHeadingListEnd
+   - PRESERVE EXACT SECTION ORDER & EXACT SECTION TITLES from the uploaded resume (e.g., if Education appears before Skills/Experience, keep that exact order; keep headings like "Technical & Project Execution Skills", "Key Technical Project Assignments", "Certifications & Credentials" as written).
+   - PRESERVE EXACT SKILL CATEGORIES & EVERY SKILL: Keep the candidate's exact skill category labels (e.g., "Software Engineering", "Databases, Security & DevOps", "AI & Cloud", "Salesforce Platform") and every listed skill verbatim. NEVER invent skills not present in the source (such as adding "LaTeX") and NEVER drop skills (such as Data Structures, OOP, SDLC).
+   - Work Experience, Education (including CGPA and Relevant Coursework if listed), Projects, and Certifications: preserve all dates, locations, roles, bullets, and links accurately.
+2. Map their details cleanly into the template macros:
+   - \\resumeSubheading{Title / School / Role}{Location or Date}{Subtitle / Degree / Company}{Date or Location} (2-row stacked layout)
+   - \\resumeProjectHeading{Project Name (and $|$ \\href{...}{Live Site} if present)}{Tech Stack}
+   - \\resumeItem{...}, \\resumeSubHeadingListStart, \\resumeSubHeadingListEnd, \\resumeItemListStart, \\resumeItemListEnd
    - Preserve all macro definitions and LaTeX preamble. Never delete or break \\documentclass, \\usepackage, or macro definitions.
 3. Replace all dummy/placeholder data (e.g. placeholder names, dummy address 'San Francisco, CA', sample colleges, fake jobs) with the user's authentic career details.
 4. Escape LaTeX special characters properly (e.g. & to \\&, % to \\%, $ to \\$, _ to \\_, # to \\#).
-5. Support comprehensive multi-page resumes and academic/executive CVs (1 page, 2 pages, and up to 15 pages) based on content depth:
-   - NEVER drop, skip, or summarize away any work experience entries, company names, degrees, projects, patents, publications, or skills.
-   - For every single role and company mentioned, create a distinct \\resumeSubheading with all original achievements and bullet points preserved.
-   - Insert \\newpage between major sections when appropriate for clean page transitions across multi-page documents (up to 15 pages).
+5. Page Budget & Density:
+   - If the uploaded resume is a 1-page resume, keep it cleanly fitting on 1 page (using compact 9.5pt/10pt font and balanced margins like 0.45in–0.5in) without dropping content.
+   - If it is a multi-page CV (2–15 pages), preserve all entries without summarizing them away and insert \\newpage between major sections only where appropriate.
 6. Format your output:
    - Start with a structured summary listing:
      • Name: [Extracted Name]
