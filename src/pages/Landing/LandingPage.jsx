@@ -33,6 +33,14 @@ function LandingPage() {
           <a href="#architecture">Architecture</a>
           <a href="#features">Features</a>
           <a href="#workflow">Workflow</a>
+          <a
+            href="https://shubhnamdeo.github.io/jdresume-ai/"
+            target="_blank"
+            rel="noopener noreferrer"
+            title="Open ATS Resume & JD Analyzer"
+          >
+            ATS Checker ↗
+          </a>
         </nav>
 
         <div className="landing-nav-actions">

@@ -146,6 +146,16 @@ function ProjectDashboard() {
           {/* Overleaf logo shown in sidebar */}
         </div>
         <div className="top-nav-right">
+          <a
+            href="https://shubhnamdeo.github.io/jdresume-ai/"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="admin-portal-link-btn"
+            style={{ textDecoration: 'none' }}
+            title="Check your resume ATS score against a Job Description"
+          >
+            ATS Resume Checker ↗
+          </a>
           {isAdmin && (
             <button
               className="admin-portal-link-btn"
