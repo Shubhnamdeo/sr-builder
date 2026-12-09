@@ -596,13 +596,20 @@
   border-color: #6366f1;
 }
 
+.jd-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .jd-analyze-btn {
+  flex: 1 1 200px;
   background: linear-gradient(135deg, #4f46e5, #7c3aed);
   color: #ffffff;
   border: none;
-  padding: 11px 20px;
+  padding: 11px 16px;
   border-radius: 6px;
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 700;
   cursor: pointer;
   transition: all 0.15s;
@@ -611,6 +618,30 @@
 .jd-analyze-btn:hover:not(:disabled) {
   opacity: 0.95;
   transform: translateY(-1px);
+}
+
+.jd-cover-letter-btn {
+  flex: 1 1 180px;
+  background: rgba(212, 188, 200, 0.14);
+  color: #E2D1DA;
+  border: 1px solid rgba(212, 188, 200, 0.4);
+  padding: 11px 16px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.jd-cover-letter-btn:hover:not(:disabled) {
+  background: rgba(212, 188, 200, 0.24);
+  transform: translateY(-1px);
+}
+
+.jd-cover-letter-btn:disabled,
+.jd-analyze-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .jd-results-card {

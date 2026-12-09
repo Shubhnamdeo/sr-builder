@@ -637,11 +637,24 @@
 .a4-paper-sheet .latex-link {
   color: #000000;
   text-decoration: underline;
-  text-underline-offset: 2px;
+  text-decoration-thickness: 0.75px;
+  text-underline-offset: 3px;
+  text-decoration-skip-ink: auto;
   cursor: pointer;
   position: relative;
   z-index: 2;
   transition: color 0.1s;
+}
+
+.a4-paper-sheet .latex-link u {
+  text-decoration: none;
+}
+
+.a4-paper-sheet u {
+  text-decoration: underline;
+  text-decoration-thickness: 0.75px;
+  text-underline-offset: 3px;
+  text-decoration-skip-ink: auto;
 }
 
 .a4-paper-sheet .latex-link:hover {

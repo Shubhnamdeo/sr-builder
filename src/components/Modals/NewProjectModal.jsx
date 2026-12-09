@@ -1,28 +1,19 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useProjects } from '../../contexts/ProjectContext.jsx';
-import { SOFTWARE_ENGINEER_TEMPLATE, RESUME_TEMPLATE } from '../../utils/latexTemplates.js';
 import './NewProjectModal.css';
 
 function NewProjectModal({ onClose }) {
   const { addProject } = useProjects();
   const navigate = useNavigate();
   const [projectName, setProjectName] = useState('');
-  const [startType, setStartType] = useState('software_engineer');
   const [error, setError] = useState('');
 
   const handleCreate = async () => {
     const name = projectName.trim() || 'My Resume';
 
-    let initialContent = SOFTWARE_ENGINEER_TEMPLATE;
-    if (startType === 'modern_resume') {
-      initialContent = RESUME_TEMPLATE;
-    } else if (startType === 'empty') {
-      initialContent = '';
-    }
-
     try {
-      const project = await addProject(name, initialContent);
+      const project = await addProject(name, '');
       onClose();
       if (project?.id) {
         navigate(`/project/${project.id}`);
@@ -59,41 +50,6 @@ function NewProjectModal({ onClose }) {
               className={error ? 'has-error' : ''}
             />
             {error && <span className="form-error">{error}</span>}
-          </div>
-
-          <div className="form-group">
-            <label>Choose Starter Template</label>
-            <div className="template-grid" style={{ gridTemplateColumns: 'repeat(3, 1fr)' }}>
-              <button
-                type="button"
-                className={`template-card ${startType === 'software_engineer' ? 'selected' : ''}`}
-                onClick={() => setStartType('software_engineer')}
-              >
-                <div className="template-icon">🚀</div>
-                <span className="template-name">Software Engineer</span>
-                <span style={{ fontSize: '11px', color: '#94a3b8' }}>FAANG standard · 1-page compact</span>
-              </button>
-
-              <button
-                type="button"
-                className={`template-card ${startType === 'modern_resume' ? 'selected' : ''}`}
-                onClick={() => setStartType('modern_resume')}
-              >
-                <div className="template-icon">💼</div>
-                <span className="template-name">Modern Professional</span>
-                <span style={{ fontSize: '11px', color: '#94a3b8' }}>Clean format · All professions</span>
-              </button>
-
-              <button
-                type="button"
-                className={`template-card ${startType === 'empty' ? 'selected' : ''}`}
-                onClick={() => setStartType('empty')}
-              >
-                <div className="template-icon">📄</div>
-                <span className="template-name">Blank Slate</span>
-                <span style={{ fontSize: '11px', color: '#94a3b8' }}>Empty editor for custom code</span>
-              </button>
-            </div>
           </div>
         </div>
 

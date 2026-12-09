@@ -592,6 +592,12 @@ function compileLatexToPaginatedPdf(code) {
   body = body.replace(/\\end\{itemize\}/g, '');
   body = body.replace(/\\begin\{enumerate\}(?:\[[^\]]*\])?/g, '');
   body = body.replace(/\\end\{enumerate\}/g, '');
+  body = body.replace(/\\begin\{flushleft\}/g, '<div style="text-align: left;">');
+  body = body.replace(/\\end\{flushleft\}/g, '</div>');
+  body = body.replace(/\\begin\{flushright\}/g, '<div style="text-align: right;">');
+  body = body.replace(/\\end\{flushright\}/g, '</div>');
+  body = body.replace(/\\(?:raggedright|raggedleft|noindent|smallskip|medskip|bigskip)\b/g, '');
+  body = body.replace(/\\hrule\b/g, '<hr style="border:none;border-top:0.8px solid #1e293b;margin:6px 0 10px 0;" />');
   body = body.replace(/\\resume(?:SubHeadingListStart|SubHeadingListEnd|ItemListStart|ItemListEnd)/g, '');
   body = body.replace(/\\today/g, new Date().toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }));
   body = body.replace(/\\[a-zA-Z]+\*?(?:\[[^\]]*\])?\{([^}]*)\}/g, '$1');

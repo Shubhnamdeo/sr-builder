@@ -1,4 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { useProjects } from '../../contexts/ProjectContext.jsx';
 import { api } from '../../services/api.js';
 import { SOFTWARE_ENGINEER_TEMPLATE } from '../../utils/latexTemplates.js';
 import {
@@ -378,6 +380,20 @@ function generateModifiedCode(currentCode, instruction, extraContext = '') {
     };
   }
 
+  // 3c. Remove or clean up \underline{...} around email/phone/links when requested
+  if (/(?:underline|under\s*line|line\s+bellow|line\s+below).*(?:email|number|phone|link|remove|cover|better)/i.test(inst) || /(?:remove|fix|clean)\s+(?:the\s+)?underline/i.test(inst)) {
+    const before = text;
+    text = text.replace(/\\href\{([^}]+)\}\{\\underline\{([^}]+)\}\}/g, '\\href{$1}{$2}');
+    text = text.replace(/\\underline\{([^}]*(?:@|linkedin|github|portfolio|\+\d)[^}]*)\}/gi, '$1');
+    if (text !== before) {
+      return {
+        isCodeUpdate: true,
+        newCode: text,
+        explanation: 'Removed `\\underline{...}` wrappers around your header links/contact info so the underline no longer overlaps the text.'
+      };
+    }
+  }
+
   // 4. Font Size / Document Sizing intent
   const fontSizeMatch = inst.match(/(?:change|set|make|switch|adjust)?\s*(?:the\s+)?(?:font\s+size|text\s+size|document\s+size|size)\s+(?:to|as)?\s*(\d{1,2})\s*(?:pt)?/i) ||
                         inst.match(/\b(\d{1,2})\s*pt\b/i);
@@ -744,13 +760,85 @@ function isCodeEditInstruction(text = '', historyMessages = [], sharedResumeText
   return editKeywords.some(kw => lower.includes(kw));
 }
 
+// Local offline fallback cover letter builder using candidate's current LaTeX resume
+function buildLocalCoverLetterFallback(jobDescription = '', currentCode = '') {
+  const centerBlock = currentCode.match(/\\begin\{center\}([\s\S]*?)\\end\{center\}/i)?.[1] || '';
+  const nameMatch =
+    centerBlock.match(/\\textbf\{\\(?:Large|LARGE|Huge)\s*(?:\\scshape\s*)?([^}]+)\}/i) ||
+    centerBlock.match(/\{\\(?:Large|LARGE|Huge)\s*\\textbf\{([^}]+)\}\}/i) ||
+    centerBlock.match(/\\textbf\{([^}]+)\}/i);
+  const candidateName = nameMatch ? nameMatch[1].replace(/\\[a-zA-Z]+\s*/g, '').trim() : 'Applicant Name';
+
+  const emailMatch = currentCode.match(/\\href\{mailto:([^}]+)\}/i);
+  const email = emailMatch ? emailMatch[1].trim() : 'email@example.com';
+
+  const phoneCandidates = currentCode.match(/(?:\+?\d[\d\s().-]{7,}\d)/g) || [];
+  const phone = phoneCandidates.find(p => !p.includes('--') && p.replace(/\D/g, '').length >= 7)?.trim() || '';
+
+  const roleMatch = jobDescription.match(/(?:role|position|hiring(?:\s+a|\s+an)?|looking\s+for(?:\s+a|\s+an)?|title)\s*:?\s*([A-Z][A-Za-z0-9\s/+&-]{2,45})/i);
+  const roleTitle = (roleMatch?.[1] || 'Software Engineer').trim().replace(/[.,;]+$/, '');
+  const title = `Cover Letter - ${roleTitle}`.slice(0, 75);
+
+  const contactParts = [phone, `\\href{mailto:${email}}{${email}}`].filter(Boolean).join(' \\ $|$ \\ ');
+
+  const latexCode = `\\documentclass[11pt,letterpaper]{article}
+\\usepackage[margin=0.8in]{geometry}
+\\usepackage[hidelinks]{hyperref}
+\\usepackage[T1]{fontenc}
+\\usepackage{lmodern}
+
+\\pagestyle{empty}
+\\setlength{\\parindent}{0pt}
+\\setlength{\\parskip}{9pt}
+
+\\begin{document}
+
+\\begin{center}
+  {\\LARGE \\textbf{${candidateName}}} \\\\[4pt]
+  \\small ${contactParts}
+\\end{center}
+
+\\vspace{4pt}
+\\hrule
+\\vspace{12pt}
+
+\\today
+
+Hiring Manager \\\\
+Hiring Team
+
+Dear Hiring Manager,
+
+I am writing to express my strong interest in the ${roleTitle} position. With hands-on experience designing, building, and deploying full-stack and cloud-backed applications, I am eager to contribute clean engineering practices, structured problem-solving, and reliable execution to your team.
+
+Across my recent engineering work and technical projects, I have worked extensively with modern web frameworks, backend REST APIs, databases, and cloud/AI integrations. I focus on writing maintainable code, diagnosing complex integration or performance bottlenecks, and delivering production-ready solutions on tight timelines.
+
+Thank you for your time and consideration. I welcome the opportunity to discuss how my background aligns with your team's goals for this role.
+
+Sincerely,
+
+\\textbf{${candidateName}}
+
+\\end{document}`;
+
+  return {
+    title,
+    coverLetterCode: latexCode,
+    explanation: `Created a 1-page professional LaTeX cover letter project ("${title}") using your current resume details.`,
+  };
+}
+
 function AiResumeModal({ isOpen, onClose, currentCode = '', layoutMetrics = null, recentChanges = null, onApplyCode }) {
+  const navigate = useNavigate();
+  const { addProject } = useProjects();
   const [activeTab, setActiveTab] = useState('chat'); // 'chat', 'jd'
   const [inputMessage, setInputMessage] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);
   const [processingMode, setProcessingMode] = useState('code'); // 'code' or 'chat'
   const [jdText, setJdText] = useState('');
   const [jdMatchScore, setJdMatchScore] = useState(null);
+  const [isCreatingCoverLetter, setIsCreatingCoverLetter] = useState(false);
+  const [createdCoverLetter, setCreatedCoverLetter] = useState(null);
 
   // Live Task Monitor States (Antigravity-style process visualization)
   const [activeTasks, setActiveTasks] = useState([
@@ -1066,6 +1154,44 @@ function AiResumeModal({ isOpen, onClose, currentCode = '', layoutMetrics = null
       return;
     }
 
+    // 2b. Optional Cover Letter generation intent from chat (creates a separate Cover Letter project)
+    if (/\b(?:create|write|generate|make|draft)\s+(?:a\s+)?cover\s*letter\b/i.test(trimmed)) {
+      const effectiveJd = trimmed.length > 80 ? trimmed : jdText.trim();
+      if (!effectiveJd) {
+        setChatHistory([
+          ...newChat,
+          {
+            id: 'ai-' + Date.now(),
+            sender: 'ai',
+            text: 'Paste the **Job Description** here (or in the **Job Description Tailor** tab) and I will create a separate **Cover Letter** project tailored to it.',
+            hasDiff: false,
+          }
+        ]);
+        return;
+      }
+
+      setProcessingMode('chat');
+      setIsProcessing(true);
+      try {
+        const created = await handleCreateCoverLetter(effectiveJd, { fromChat: true });
+        if (created) {
+          setChatHistory([
+            ...newChat,
+            {
+              id: 'ai-' + Date.now(),
+              sender: 'ai',
+              text: `${created.explanation}\n\nYour original resume was left untouched. Open the new project **"${created.title}"** below:`,
+              hasDiff: false,
+              coverLetterProject: { id: created.id, title: created.title },
+            }
+          ]);
+        }
+      } finally {
+        setIsProcessing(false);
+      }
+      return;
+    }
+
     const isTroubleshooting =
       lower.includes('no change') ||
       lower.includes('no changes') ||
@@ -1205,10 +1331,13 @@ function AiResumeModal({ isOpen, onClose, currentCode = '', layoutMetrics = null
 
       const aiMsgId = 'ai-' + Date.now();
 
-      // Trigger continual self-improvement learning in background if this was a critique or flaw report
-      const isCritique = /\b(wrong|error|mistake|missed|forgot|fix|incorrect|problem|broken|not working|not able|unable to|should not|do not use|stop using|didn't|did not|instead of|failed|always format)\b/i.test(trimmed);
+      // Trigger continual self-improvement learning in background for critiques OR shared LaTeX/style examples
+      const hasLatexExample = /\\documentclass|\\titleformat|\\newcommand|\\resumeSubheading/i.test(trimmed);
+      const isCritiqueOrStyle =
+        hasLatexExample ||
+        /\b(wrong|error|mistake|missed|forgot|fix|incorrect|problem|broken|not working|not able|unable to|should not|do not use|stop using|didn't|did not|instead of|failed|always format|learn from|use this style|like this layout|preferred format|keep this format|nice format)\b/i.test(trimmed);
       let learnedNote = '';
-      if (isCritique) {
+      if (isCritiqueOrStyle) {
         try {
           const learnRes = await api.ai.learnFromCritique(trimmed, currentCode, modifiedCode);
           if (learnRes?.isLearned && learnRes?.savedRule?.ruleInstruction) {
@@ -1374,6 +1503,55 @@ function AiResumeModal({ isOpen, onClose, currentCode = '', layoutMetrics = null
       });
     } finally {
       setIsProcessing(false);
+    }
+  };
+
+  // Optional: Create a separate professional LaTeX Cover Letter project for the given Job Description
+  const handleCreateCoverLetter = async (sourceJdText = jdText, { fromChat = false } = {}) => {
+    const cleanJd = (sourceJdText || '').trim();
+    if (!cleanJd || isCreatingCoverLetter) return null;
+    setIsCreatingCoverLetter(true);
+    if (!fromChat) setCreatedCoverLetter(null);
+
+    try {
+      const baseCode = (currentCode && currentCode.includes('\\documentclass'))
+        ? currentCode
+        : SOFTWARE_ENGINEER_TEMPLATE;
+
+      let coverData = null;
+      try {
+        const res = await api.ai.generateCoverLetter(cleanJd, baseCode);
+        if (res?.coverLetterCode) {
+          coverData = res;
+        }
+      } catch {
+        coverData = buildLocalCoverLetterFallback(cleanJd, baseCode);
+      }
+
+      if (!coverData?.coverLetterCode) {
+        coverData = buildLocalCoverLetterFallback(cleanJd, baseCode);
+      }
+
+      const projectTitle = coverData.title || 'Cover Letter';
+      const newProject = await addProject(projectTitle, coverData.coverLetterCode);
+
+      const summary = {
+        id: newProject?.id,
+        title: newProject?.title || projectTitle,
+        explanation: coverData.explanation || `Created "${projectTitle}" as a separate project.`,
+      };
+
+      if (!fromChat) {
+        setCreatedCoverLetter(summary);
+      }
+      return summary;
+    } catch (err) {
+      if (!fromChat) {
+        setCreatedCoverLetter({ error: err?.message || 'Could not create cover letter project.' });
+      }
+      return null;
+    } finally {
+      setIsCreatingCoverLetter(false);
     }
   };
 
@@ -1621,6 +1799,21 @@ function AiResumeModal({ isOpen, onClose, currentCode = '', layoutMetrics = null
                         </div>
                       </div>
                     )}
+
+                    {msg.coverLetterProject?.id && (
+                      <div style={{ marginTop: '10px' }}>
+                        <button
+                          type="button"
+                          className="jd-apply-diff-btn"
+                          onClick={() => {
+                            navigate(`/project/${msg.coverLetterProject.id}`);
+                            onClose();
+                          }}
+                        >
+                          Open Cover Letter Project: {msg.coverLetterProject.title}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
               ))}
@@ -1760,13 +1953,51 @@ function AiResumeModal({ isOpen, onClose, currentCode = '', layoutMetrics = null
               onChange={e => setJdText(e.target.value)}
             />
 
-            <button
-              className="jd-analyze-btn"
-              onClick={handleAnalyzeJd}
-              disabled={!jdText.trim() || isProcessing}
-            >
-              {isProcessing ? 'Analyzing & Tailoring Resume...' : 'Analyze & Tailor Resume to this JD'}
-            </button>
+            <div className="jd-action-row">
+              <button
+                className="jd-analyze-btn"
+                onClick={handleAnalyzeJd}
+                disabled={!jdText.trim() || isProcessing || isCreatingCoverLetter}
+              >
+                {isProcessing ? 'Analyzing & Tailoring Resume...' : 'Analyze & Tailor Resume to this JD'}
+              </button>
+              <button
+                type="button"
+                className="jd-cover-letter-btn"
+                onClick={() => handleCreateCoverLetter(jdText)}
+                disabled={!jdText.trim() || isProcessing || isCreatingCoverLetter}
+                title="Creates a separate 1-page LaTeX Cover Letter project without modifying your resume"
+              >
+                {isCreatingCoverLetter ? 'Creating Cover Letter...' : 'Create Cover Letter Project'}
+              </button>
+            </div>
+
+            {createdCoverLetter && (
+              <div className="jd-results-card" style={{ marginTop: '12px' }}>
+                {createdCoverLetter.error ? (
+                  <p style={{ color: '#fca5a5', margin: 0, fontSize: '12px' }}>{createdCoverLetter.error}</p>
+                ) : (
+                  <>
+                    <div className="score-analysis-text" style={{ marginBottom: '10px' }}>
+                      <h4>Cover Letter Project Created!</h4>
+                      <p>{createdCoverLetter.explanation}</p>
+                    </div>
+                    {createdCoverLetter.id && (
+                      <button
+                        type="button"
+                        className="jd-apply-diff-btn"
+                        onClick={() => {
+                          navigate(`/project/${createdCoverLetter.id}`);
+                          onClose();
+                        }}
+                      >
+                        Open "{createdCoverLetter.title}"
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
 
             {jdMatchScore && (
               <div className="jd-results-card">

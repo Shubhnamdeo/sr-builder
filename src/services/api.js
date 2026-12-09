@@ -129,6 +129,13 @@ export const api = {
         ...options,
       }),
 
+    generateCoverLetter: (jobDescription, currentCode, options = {}) =>
+      request('/ai/cover-letter', {
+        method: 'POST',
+        body: JSON.stringify({ jobDescription, currentCode }),
+        ...options,
+      }),
+
     getRules: (params = {}) => {
       const query = new URLSearchParams(params).toString();
       return request(`/ai/rules${query ? '?' + query : ''}`);
