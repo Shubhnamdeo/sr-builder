@@ -23,7 +23,7 @@ function getGeminiApiKey() {
 // Utility: sleep for ms
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
-// Reusable Gemini Model Cascade with 5-second backoff on high demand
+// Reusable Gemini Model Cascade with persistent 5-second retry on high demand / rate limits
 async function callGeminiModels(systemPrompt, apiKey, maxTokens = 16384, temperature = 0.3) {
   const payload = {
     contents: [{ parts: [{ text: systemPrompt }] }],
@@ -38,15 +38,27 @@ async function callGeminiModels(systemPrompt, apiKey, maxTokens = 16384, tempera
     'gemini-3.8-flash',
     'gemini-3.5-flash',
     'gemini-3.1-flash-lite',
+    'gemini-2.5-flash',
+    'gemini-2.5-flash-lite',
     'gemini-flash-latest',
   ];
 
   let rawText = '';
   let usedModel = '';
-  const maxRetriesPerModel = 1;
+  const unavailableModels = new Set();
+  const startedAt = Date.now();
+  const maxTotalDurationMs = 90000; // Keep cycling & retrying every 5s for up to 90s per HTTP call
+  let round = 0;
 
-  for (const model of candidateModels) {
-    for (let attempt = 0; attempt <= maxRetriesPerModel; attempt++) {
+  while (!rawText && Date.now() - startedAt < maxTotalDurationMs) {
+    round++;
+    let triedAny = false;
+
+    for (const model of candidateModels) {
+      if (unavailableModels.has(model)) continue;
+      if (Date.now() - startedAt >= maxTotalDurationMs) break;
+      triedAny = true;
+
       try {
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
         const response = await fetch(url, {
@@ -66,26 +78,27 @@ async function callGeminiModels(systemPrompt, apiKey, maxTokens = 16384, tempera
           }
         }
 
-        if (response.status === 503 || response.status === 429) {
-          console.log(`[AI] ${model} returned ${response.status} (high demand/spike). Waiting 2 seconds before retry...`);
-          if (attempt < maxRetriesPerModel) {
-            await sleep(2000);
-            continue;
-          }
+        if (response.status === 404) {
+          unavailableModels.add(model);
+          continue;
         }
 
-        if (response.status === 404) {
-          break;
+        if (response.status === 503 || response.status === 429 || response.status >= 500) {
+          console.log(`[AI] Round ${round} — ${model} returned ${response.status} (high demand). Checking next model...`);
+          continue;
         }
       } catch (err) {
-        console.warn(`[AI] Model ${model} attempt ${attempt} error:`, err.message);
-        if (attempt < maxRetriesPerModel) {
-          await sleep(2000);
-        }
+        console.warn(`[AI] Round ${round} — ${model} error:`, err.message);
       }
     }
 
     if (rawText) break;
+    if (!triedAny) break;
+
+    if (Date.now() - startedAt < maxTotalDurationMs) {
+      console.log(`[AI] All models busy after round ${round}. Retrying in 5 seconds...`);
+      await sleep(5000);
+    }
   }
 
   return { rawText, usedModel };

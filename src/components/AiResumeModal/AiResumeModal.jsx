@@ -1264,61 +1264,95 @@ function AiResumeModal({ isOpen, onClose, currentCode = '', layoutMetrics = null
           aiExplanation += `\n\nReview the code preview below and click 'Accept & Apply to Code' to update main.tex.`;
         }
       } else {
-        // Standard chat/modification flow
-        let cloudErrMsg = '';
-        try {
-          const backendRes = await api.ai.chat(newChat, currentCode, text, {
-            signal: abortController.signal,
-            layoutMetrics,
-            recentChanges,
-            sharedResumeText: sharedResumeText || null,
-          });
-          if (backendRes && (backendRes.text || backendRes.newCode)) {
-            aiExplanation = backendRes.text || 'I have updated your resume code:';
-            if (backendRes.isCodeUpdate && backendRes.newCode && backendRes.newCode !== currentCode) {
-              modifiedCode = backendRes.newCode;
-              isCodeUpdate = true;
-            }
-          }
-        } catch (backendErr) {
-          if (backendErr.name === 'AbortError' || backendErr.message?.includes('aborted')) {
-            return;
-          }
-          cloudErrMsg = backendErr.message || 'Backend AI unavailable';
-          console.warn('Backend AI chat error, trying direct Gemini client:', backendErr);
-
-          try {
-            const directRes = await callGeminiApi(
-              apiKey || DEFAULT_API_KEY,
-              currentCode,
-              sharedResumeText ? `${text}\n\n[Session Resume Source Available:\n${sharedResumeText.slice(0, 12000)}]` : text,
-              abortController.signal,
-              newChat,
-              { layoutMetrics, recentChanges }
-            );
-            aiExplanation = directRes.explanation;
-            if (directRes.isCodeUpdate && directRes.newCode && directRes.newCode !== currentCode) {
-              modifiedCode = directRes.newCode;
-              isCodeUpdate = true;
-            }
-          } catch (directErr) {
-            if (directErr.name === 'AbortError' || directErr.message?.includes('aborted')) {
+        // Persistent retry loop: keep searching & retrying every 5s until Cloud AI responds or user clicks Stop
+        const sleepWithSignal = (ms, signal) =>
+          new Promise((resolve, reject) => {
+            if (signal?.aborted) {
+              reject(new DOMException('Aborted', 'AbortError'));
               return;
             }
-            console.warn('Direct Gemini API call failed, falling back to local intent parser:', directErr);
+            const timer = setTimeout(() => {
+              signal?.removeEventListener('abort', onAbort);
+              resolve();
+            }, ms);
+            const onAbort = () => {
+              clearTimeout(timer);
+              reject(new DOMException('Aborted', 'AbortError'));
+            };
+            signal?.addEventListener('abort', onAbort, { once: true });
+          });
 
-            const localRes = generateModifiedCode(currentCode, text);
-            aiExplanation = localRes.explanation;
-            if (localRes.isCodeUpdate && localRes.newCode && localRes.newCode !== currentCode) {
-              modifiedCode = localRes.newCode;
-              isCodeUpdate = true;
-            } else if (!aiExplanation || aiExplanation.startsWith('I understood "')) {
-              aiExplanation =
-                `⚠️ Cloud AI could not be reached (${cloudErrMsg}). ` +
-                `You can click **"Set API Key"** at the top to use your personal Gemini key right away, or ask to **"fit on 1 page"** / **"change the layout"** or **paste your entire resume text below**.`;
+        let attempt = 0;
+        let resolved = false;
+
+        while (!resolved && !abortController.signal.aborted) {
+          attempt++;
+          if (attempt > 1) {
+            setSpikeNotice(`High demand / connecting to Cloud AI — retrying now (attempt #${attempt})... Click Stop to cancel.`);
+          }
+
+          try {
+            const backendRes = await api.ai.chat(newChat, currentCode, text, {
+              signal: abortController.signal,
+              layoutMetrics,
+              recentChanges,
+              sharedResumeText: sharedResumeText || null,
+            });
+            if (backendRes && (backendRes.text || backendRes.newCode)) {
+              aiExplanation = backendRes.text || 'I have updated your resume code:';
+              if (backendRes.isCodeUpdate && backendRes.newCode && backendRes.newCode !== currentCode) {
+                modifiedCode = backendRes.newCode;
+                isCodeUpdate = true;
+              }
+              resolved = true;
+              break;
+            }
+          } catch (backendErr) {
+            if (backendErr.name === 'AbortError' || backendErr.message?.includes('aborted')) {
+              return;
+            }
+            console.warn(`Backend AI chat attempt #${attempt} failed, trying direct Gemini client:`, backendErr);
+          }
+
+          // Fallback direct client call (if personal API key is configured)
+          const activeDirectKey = apiKey || DEFAULT_API_KEY;
+          if (activeDirectKey) {
+            try {
+              const directRes = await callGeminiApi(
+                activeDirectKey,
+                currentCode,
+                sharedResumeText ? `${text}\n\n[Session Resume Source Available:\n${sharedResumeText.slice(0, 12000)}]` : text,
+                abortController.signal,
+                newChat,
+                { layoutMetrics, recentChanges }
+              );
+              if (directRes && (directRes.explanation || directRes.newCode)) {
+                aiExplanation = directRes.explanation;
+                if (directRes.isCodeUpdate && directRes.newCode && directRes.newCode !== currentCode) {
+                  modifiedCode = directRes.newCode;
+                  isCodeUpdate = true;
+                }
+                resolved = true;
+                break;
+              }
+            } catch (directErr) {
+              if (directErr.name === 'AbortError' || directErr.message?.includes('aborted')) {
+                return;
+              }
+              console.warn(`Direct Gemini attempt #${attempt} failed:`, directErr);
             }
           }
+
+          // Wait 5 seconds and keep retrying automatically until Cloud AI succeeds or user clicks Stop
+          setSpikeNotice(`Cloud AI is busy or waking up — retrying in 5s (attempt #${attempt + 1})... Click Stop to cancel.`);
+          try {
+            await sleepWithSignal(5000, abortController.signal);
+          } catch (abortErr) {
+            if (abortErr.name === 'AbortError') return;
+          }
         }
+
+        setSpikeNotice(null);
       }
 
       if (isCodeEdit) {
