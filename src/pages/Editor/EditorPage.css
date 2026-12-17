@@ -197,3 +197,30 @@
 .focus-mode .editor-tabs {
   display: none;
 }
+
+@media (max-width: 768px) {
+  .editor-page {
+    height: 100dvh;
+  }
+  .editor-sidebar-icons {
+    width: 36px;
+  }
+  .editor-content-area {
+    flex-direction: column;
+    overflow-y: auto;
+  }
+  .editor-panel,
+  .preview-panel {
+    width: 100% !important;
+    min-height: 45dvh;
+    flex: 1 0 auto;
+  }
+  .split-divider {
+    width: 100%;
+    height: 8px;
+    cursor: row-resize;
+  }
+  .divider-handle {
+    flex-direction: row;
+  }
+}

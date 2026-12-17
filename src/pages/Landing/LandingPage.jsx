@@ -47,7 +47,7 @@ function LandingPage() {
           <button className="nav-login-btn" onClick={() => navigate('/login')}>
             Log in
           </button>
-          <button className="nav-signup-btn" onClick={() => navigate('/signup')}>
+          <button className="nav-signup-btn" onClick={() => navigate('/login')}>
             Get started
           </button>
         </div>
@@ -66,7 +66,7 @@ function LandingPage() {
         </p>
 
         <div className="hero-cta-group">
-          <button className="hero-primary-btn" onClick={() => navigate('/signup')}>
+          <button className="hero-primary-btn" onClick={() => navigate('/login')}>
             Create your resume
           </button>
         </div>

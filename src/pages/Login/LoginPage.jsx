@@ -4,7 +4,7 @@ import { useAuth } from '../../contexts/AuthContext.jsx';
 import './LoginPage.css';
 
 export default function LoginPage({ defaultMode = 'login' }) {
-  const { loginWithCredentials, signupWithCredentials } = useAuth();
+  const { isAuthenticated, loginWithCredentials, signupWithCredentials } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -17,6 +17,20 @@ export default function LoginPage({ defaultMode = 'login' }) {
   useEffect(() => {
     if (defaultMode) setMode(defaultMode);
   }, [defaultMode]);
+
+  const from = location.state?.from?.pathname || '/projects';
+
+  useEffect(() => {
+    if (isAuthenticated) {
+      navigate(from, { replace: true });
+    }
+  }, [isAuthenticated, navigate, from]);
+
+  const switchMode = (nextMode) => {
+    setMode(nextMode);
+    setError('');
+    navigate(nextMode === 'signup' ? '/signup' : '/login', { replace: true });
+  };
 
   // Form states
   const [fullName, setFullName] = useState('');
@@ -59,7 +73,21 @@ export default function LoginPage({ defaultMode = 'login' }) {
     return () => clearInterval(timer);
   }, [showcaseSlides.length]);
 
-  const from = location.state?.from?.pathname || '/projects';
+  const saveBrowserCredential = (id, pwd, displayName) => {
+    if (!rememberMe) return;
+    try {
+      if (window.PasswordCredential && navigator.credentials?.store) {
+        const cred = new window.PasswordCredential({
+          id,
+          password: pwd,
+          name: displayName || id,
+        });
+        navigator.credentials.store(cred).catch(() => {});
+      }
+    } catch {
+      // Ignore if Credential Management API is unavailable
+    }
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -88,6 +116,7 @@ export default function LoginPage({ defaultMode = 'login' }) {
       setLoading(true);
       try {
         await signupWithCredentials(fullName.trim(), cleanId, password);
+        saveBrowserCredential(cleanId, password, fullName.trim());
         navigate(from, { replace: true });
       } catch (err) {
         setError(err.message || 'Signup failed.');
@@ -98,6 +127,7 @@ export default function LoginPage({ defaultMode = 'login' }) {
       setLoading(true);
       try {
         await loginWithCredentials(cleanId, password);
+        saveBrowserCredential(cleanId, password, cleanId);
         navigate(from, { replace: true });
       } catch (err) {
         setError(err.message || 'Login failed.');
@@ -314,50 +344,60 @@ export default function LoginPage({ defaultMode = 'login' }) {
           </div>
         </div>
 
-        {/* Right Side: Clean ID & Password Form */}
+        {/* Right Side: Redesigned Google/Gmail-Inspired Auth Form */}
         <div className="auth-form-panel">
           <div className="auth-form-inner">
-            <h1 className="auth-main-title">
-              {mode === 'signup' ? 'Create an account' : 'Welcome back'}
-            </h1>
+            <div className="auth-mode-tabs" role="tablist" aria-label="Authentication Mode">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === 'login'}
+                className={`auth-mode-tab ${mode === 'login' ? 'active' : ''}`}
+                onClick={() => switchMode('login')}
+              >
+                Log In
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === 'signup'}
+                className={`auth-mode-tab ${mode === 'signup' ? 'active' : ''}`}
+                onClick={() => switchMode('signup')}
+              >
+                Sign Up
+              </button>
+            </div>
 
+            <h1 className="auth-main-title">
+              {mode === 'signup' ? 'Create Account' : 'Sign in'}
+            </h1>
             <p className="auth-switch-text">
-              {mode === 'signup' ? (
-                <>
-                  Already have an account?{' '}
-                  <button
-                    type="button"
-                    className="auth-inline-link"
-                    onClick={() => { setMode('login'); setError(''); }}
-                  >
-                    Log in
-                  </button>
-                </>
-              ) : (
-                <>
-                  Don't have an account?{' '}
-                  <button
-                    type="button"
-                    className="auth-inline-link"
-                    onClick={() => { setMode('signup'); setError(''); }}
-                  >
-                    Sign up
-                  </button>
-                </>
-              )}
+              {mode === 'signup'
+                ? 'Start building 1-page LaTeX resumes & cover letters.'
+                : 'Use your SR Builder ID or Email to continue.'}
             </p>
 
             {error && <div className="auth-error-banner">{error}</div>}
 
-            <form onSubmit={handleSubmit} className="auth-form-fields">
+            <form
+              method="post"
+              action="/login"
+              autoComplete="on"
+              onSubmit={handleSubmit}
+              className="auth-form-fields"
+            >
               {mode === 'signup' && (
                 <div className="form-input-group">
+                  <label htmlFor="auth-fullname" className="auth-field-label">Full Name</label>
                   <input
+                    id="auth-fullname"
+                    name="name"
                     type="text"
                     className="auth-text-input"
-                    placeholder="Full Name (e.g. Shubh Namdeo)"
+                    placeholder="e.g. Shubh Namdeo"
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
+                    autoComplete="name"
                     required
                     autoFocus
                   />
@@ -365,10 +405,13 @@ export default function LoginPage({ defaultMode = 'login' }) {
               )}
 
               <div className="form-input-group">
+                <label htmlFor="auth-username" className="auth-field-label">User ID or Email</label>
                 <input
+                  id="auth-username"
+                  name="username"
                   type="text"
                   className="auth-text-input"
-                  placeholder="User ID or Email"
+                  placeholder="Enter your ID or email"
                   value={userId}
                   onChange={(e) => setUserId(e.target.value)}
                   required
@@ -377,62 +420,79 @@ export default function LoginPage({ defaultMode = 'login' }) {
                 />
               </div>
 
-              <div className="password-input-wrapper">
-                <input
-                  type={showPassword ? 'text' : 'password'}
-                  className="auth-text-input password-field"
-                  placeholder="Password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  required
-                  autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
-                />
-                <button
-                  type="button"
-                  className="password-toggle-btn"
-                  onClick={() => setShowPassword(!showPassword)}
-                  aria-label="Toggle password visibility"
-                >
-                  {showPassword ? (
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-                      <path d="M17.94 17.94A10.07 10.07 0 0112 20c-7 0-11-8-11-8a18.45 18.45 0 015.06-5.94M9.9 4.24A9.12 9.12 0 0112 4c7 0 11 8 11 8a18.5 18.5 0 01-2.16 3.19m-6.72-1.07a3 3 0 11-4.24-4.24" />
-                      <line x1="1" y1="1" x2="23" y2="23" />
-                    </svg>
-                  ) : (
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-                      <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-                      <circle cx="12" cy="12" r="3" />
-                    </svg>
-                  )}
-                </button>
+              <div className="form-input-group">
+                <label htmlFor="auth-password" className="auth-field-label">Password</label>
+                <div className="password-input-wrapper">
+                  <input
+                    id="auth-password"
+                    name="password"
+                    type={showPassword ? 'text' : 'password'}
+                    className="auth-text-input password-field"
+                    placeholder="Enter your password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    required
+                    autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
+                  />
+                  <button
+                    type="button"
+                    className="password-toggle-btn"
+                    onClick={() => setShowPassword(!showPassword)}
+                    aria-label="Toggle password visibility"
+                  >
+                    {showPassword ? (
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+                        <path d="M17.94 17.94A10.07 10.07 0 0112 20c-7 0-11-8-11-8a18.45 18.45 0 015.06-5.94M9.9 4.24A9.12 9.12 0 0112 4c7 0 11 8 11 8a18.5 18.5 0 01-2.16 3.19m-6.72-1.07a3 3 0 11-4.24-4.24" />
+                        <line x1="1" y1="1" x2="23" y2="23" />
+                      </svg>
+                    ) : (
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                        <circle cx="12" cy="12" r="3" />
+                      </svg>
+                    )}
+                  </button>
+                </div>
               </div>
 
-              {mode === 'login' && (
-                <div className="login-row-options">
-                  <label className="terms-checkbox-label">
-                    <input
-                      type="checkbox"
-                      checked={rememberMe}
-                      onChange={(e) => setRememberMe(e.target.checked)}
-                    />
-                    <span>Remember me</span>
-                  </label>
-                </div>
-              )}
+              <div className="login-row-options">
+                <label className="terms-checkbox-label">
+                  <input
+                    type="checkbox"
+                    checked={rememberMe}
+                    onChange={(e) => setRememberMe(e.target.checked)}
+                  />
+                  <span>Save ID &amp; password in browser</span>
+                </label>
+              </div>
 
               <button
                 type="submit"
-                className="auth-submit-btn"
+                className="auth-submit-btn gmail-scale-btn"
                 disabled={loading}
               >
                 {loading
-                  ? 'Please wait...'
-                  : (mode === 'signup' ? 'Sign Up & Start Building' : 'Log In')}
+                  ? 'Signing in...'
+                  : (mode === 'signup' ? 'Create Account & Continue' : 'Log In')}
               </button>
             </form>
 
-            <div className="auth-help-note" style={{ marginTop: '20px', textAlign: 'center', fontSize: '12px', color: '#64748b' }}>
-              No admin approval required. Instant access upon sign up.
+            <div className="auth-help-note">
+              {mode === 'login' ? (
+                <>
+                  New to SR Builder?{' '}
+                  <button type="button" className="auth-inline-link" onClick={() => switchMode('signup')}>
+                    Create an account
+                  </button>
+                </>
+              ) : (
+                <>
+                  Already have an account?{' '}
+                  <button type="button" className="auth-inline-link" onClick={() => switchMode('login')}>
+                    Log in instead
+                  </button>
+                </>
+              )}
             </div>
           </div>
         </div>

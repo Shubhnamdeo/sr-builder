@@ -718,8 +718,26 @@
 
 /* Responsive */
 @media (max-width: 768px) {
+  .landing-navbar {
+    padding: 12px 16px;
+    gap: 10px;
+  }
+  .landing-nav-actions {
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .nav-login-btn,
+  .nav-signup-btn {
+    white-space: nowrap;
+    padding: 10px 14px;
+    min-height: 44px;
+    font-size: 13px;
+  }
+  .brand-subtitle-tag {
+    display: none;
+  }
   .hero-headline {
-    font-size: 36px;
+    font-size: 34px;
   }
   .mockup-split-preview {
     grid-template-columns: 1fr;
@@ -736,5 +754,22 @@
   }
   .landing-nav-links {
     display: none;
+  }
+  .landing-footer {
+    padding: 28px 16px;
+  }
+  .footer-content {
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 16px;
+  }
+  .footer-left,
+  .footer-links,
+  .footer-right {
+    width: 100%;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 12px;
   }
 }

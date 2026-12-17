@@ -549,3 +549,47 @@
   color: #D4BCC8;
   font-weight: 600;
 }
+
+@media (max-width: 768px) {
+  .overleaf-app-container {
+    height: auto;
+    min-height: 100dvh;
+    overflow-y: auto;
+  }
+  .dashboard-top-navbar {
+    height: auto;
+    padding: 10px 14px;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .top-nav-right {
+    width: 100%;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+  .dashboard-body {
+    flex-direction: column;
+    overflow: visible;
+  }
+  .dashboard-main-area {
+    overflow: visible;
+  }
+  .overleaf-blue-banner {
+    margin: 12px 12px 0 12px;
+    padding: 10px 14px;
+  }
+  .dashboard-content-box {
+    padding: 16px 12px;
+  }
+  .content-title-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+  .dashboard-logout-btn,
+  .admin-portal-link-btn,
+  .new-project-btn {
+    min-height: 40px;
+  }
+}

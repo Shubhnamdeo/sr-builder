@@ -217,3 +217,25 @@
   letter-spacing: 0.8px;
   color: #9E939A;
 }
+
+@media (max-width: 768px) {
+  .overleaf-sidebar {
+    width: 100%;
+    min-width: 0;
+    height: auto;
+    border-right: none;
+    border-bottom: 1px solid #282C35;
+  }
+  .sidebar-brand-block {
+    padding: 12px 14px 8px;
+  }
+  .sidebar-menu-list {
+    flex-direction: row;
+    overflow-x: auto;
+    padding: 6px 12px 10px;
+    gap: 6px;
+  }
+  .sidebar-bottom-badge {
+    display: none;
+  }
+}
